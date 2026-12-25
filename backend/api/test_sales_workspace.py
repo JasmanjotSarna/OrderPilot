@@ -1,0 +1,130 @@
+"""Phase 5C/5D/5E tests: Financial engine, Business Profile, Quotations, Revisions, Margin confidentiality, Booklets, and Security."""
+
+from decimal import Decimal
+from io import BytesIO
+
+import pytest
+from openpyxl import load_workbook
+from pypdf import PdfReader
+
+from api import finance
+from api.test_tenants import tenants  # noqa: F401
+
+
+def test_financial_calculation_engine_and_words():
+    res = finance.calculate_quotation(
+        [
+            {"kind": "heading", "name": "Wires"},
+            {"kind": "item", "name": "Havells 1.5", "quantity": 1.5, "unit_price": 1000, "discount_pct": 10, "tax_rate": 18},
+            {"kind": "item", "name": "Optional MCB", "quantity": 2, "unit_price": 500, "optional": True},
+            {"kind": "item", "name": "Unpriced Item", "quantity": 3, "unit_price": None},
+        ],
+        freight=250,
+    )
+    t = res["totals"]
+    assert t["subtotal"] == 1350.0
+    assert t["line_discounts"] == 150.0
+    assert t["charges"] == 250.0
+    assert t["tax_total"] == 243.0
+    assert t["grand_total"] == 1843.0
+    assert t["missing_price_count"] == 1
+    assert t["complete"] is False
+
+    # Tax-inclusive check
+    inc = finance.calculate_quotation(
+        [{"kind": "item", "name": "Switch", "quantity": 2, "unit_price": 118, "tax_rate": 18}],
+        tax_inclusive=True,
+    )
+    assert inc["totals"]["subtotal"] == 200.0
+    assert inc["totals"]["tax_total"] == 36.0
+    assert inc["totals"]["grand_total"] == 236.0
+
+    # Indian words
+    assert "Lakh" in finance.indian_amount_in_words(Decimal("124500.50"))
+    with pytest.raises(ValueError):
+        finance.calculate_quotation([{"kind": "item", "name": "Bad", "quantity": -1, "unit_price": 10}])
+
+
+def test_sales_workspace_end_to_end_and_security(tenants):  # noqa: F811
+    c, h, b = tenants
+
+    # 1. Business Profile & Banking Masking
+    prof_body = {
+        "legal_name": "Sarna Electricals Pvt Ltd",
+        "gstin": "08AAACS1234A1Z5",
+        "phone": "9811000000",
+        "banking": {"account_number": "123456789012", "ifsc": "HDFC0001234"},
+        "branding": {"primary_color": "#2563EB"},
+    }
+    assert c.put("/business-profile", headers=h("op"), json=prof_body).status_code == 403
+    assert c.put("/business-profile", headers=h(), json=prof_body).status_code == 200
+    assert c.get("/business-profile", headers=h()).json()["banking"]["account_number"] == "123456789012"
+    assert c.get("/business-profile", headers=h("op")).json()["banking"]["account_number"] == "****9012"
+
+    # 2. Seed products (including secret purchase cost in details? Wait: Item schema puts details or import puts purchase)
+    p1 = c.post(
+        "/products",
+        headers=h(),
+        json={"sku": "HAV-15-RED", "name": "Havells 1.5 sqmm Red Wire", "brand": "Havells", "unit": "coil", "price": 1500.0},
+    ).json()
+    p2 = c.post(
+        "/products",
+        headers=h(),
+        json={"sku": "ANC-6A-SW", "name": "Anchor Roma 6A Switch", "brand": "Anchor", "unit": "pcs", "price": 45.0},
+    ).json()
+
+    # 3. Hinglish Enquiry -> Quotation Draft
+    q_enq = c.post(
+        "/quotations/from-enquiry",
+        headers=h(),
+        json={"customer_name": "Gupta Traders", "raw": "Bhai Havells 1.5 sqmm red wire 10 coil, Anchor Roma 6A switch 20 pcs"},
+    ).json()
+    assert q_enq["number"].startswith("QT-")
+    assert q_enq["totals"]["grand_total"] == 15900.0
+
+    # 4. Margin Confidentiality: owner allowed, operator/viewer/other tenant blocked
+    assert c.get(f"/quotations/{q_enq['id']}/margin", headers=h("op")).status_code == 403
+    assert c.get(f"/quotations/{q_enq['id']}/margin", headers=h("read")).status_code == 403
+    assert c.get(f"/quotations/{q_enq['id']}/margin", headers=b).status_code == 404
+    margin = c.get(f"/quotations/{q_enq['id']}/margin", headers=h()).json()
+    assert "cost_coverage" in margin
+
+    # 5. Revisions & Immutable Snapshots
+    rev = c.post(f"/quotations/{q_enq['id']}/revise", headers=h()).json()
+    assert rev["number"].endswith("-R1") and rev["parent_quotation_id"] == q_enq["id"]
+
+    # Update profile after quotation creation: original snapshot remains unchanged
+    c.put("/business-profile", headers=h(), json=prof_body | {"legal_name": "New Legal Name Ltd"})
+    assert c.get(f"/quotations/{q_enq['id']}", headers=h()).json()["business_snapshot"]["legal_name"] == "Sarna Electricals Pvt Ltd"
+
+    # 6. All 4 Quotation PDF templates
+    for tpl in ("executive", "modern", "compact_trade", "showcase"):
+        pdf_r = c.post(f"/quotations/{q_enq['id']}/pdf?template={tpl}", headers=h())
+        assert pdf_r.status_code == 200
+        reader = PdfReader(BytesIO(pdf_r.content))
+        assert len(reader.pages) >= 1
+    assert c.post(f"/quotations/{q_enq['id']}/pdf", headers=b).status_code == 404
+
+    # 7. Finalize, Accept, Convert to Sales Order (and prevent duplicate conversion)
+    assert c.post(f"/quotations/{q_enq['id']}/status?status=Accepted", headers=h()).status_code == 200
+    conv = c.post(f"/quotations/{q_enq['id']}/convert", headers=h()).json()
+    assert conv["status"] == "Converted to Order" and conv["order_id"] >= 1
+    assert c.post(f"/quotations/{q_enq['id']}/convert", headers=h()).status_code == 409
+
+    # 8. Price Lists & Booklet Studio (5 templates + price-free)
+    pl = c.post("/price-lists", headers=h(), json={"name": "Dealer 10%", "kind": "dealer", "discount_pct": 10}).json()
+    xl = c.get(f"/price-lists/{pl['id']}/excel", headers=h())
+    assert xl.status_code == 200
+    ws = load_workbook(BytesIO(xl.content)).active
+    assert ws is not None and ws["F2"].value == 1350.0
+
+    for tpl, show_p in [("editorial", True), ("wholesale", True), ("compact_price", False), ("visual_grid", True), ("promotional", True)]:
+        bk = c.post(
+            "/booklets",
+            headers=h(),
+            json={"title": f"Booklet {tpl}", "template": tpl, "show_prices": show_p, "product_ids": [p1, p2], "price_list_id": pl["id"]},
+        ).json()
+        bpdf = c.post(f"/booklets/{bk['id']}/pdf", headers=h())
+        assert bpdf.status_code == 200
+        assert len(PdfReader(BytesIO(bpdf.content)).pages) >= 1
+        assert c.post(f"/booklets/{bk['id']}/pdf", headers=b).status_code == 404

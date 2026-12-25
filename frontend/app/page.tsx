@@ -22,8 +22,34 @@ import {
   Database,
   Search,
   ShieldCheck,
+  Users,
+  BarChart3,
+  CheckSquare,
+  Sun,
+  Moon,
+  HelpCircle,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Repeat,
+  GitBranch,
+  FileText,
+  UploadCloud,
+  AlertTriangle,
+  ChevronLeft,
+  Compass,
+  BookOpen,
 } from "lucide-react";
 import Importer from "../components/importer";
+import { CustomersView } from "../components/customers";
+import { QuotationsView } from "../components/quotations";
+import { BookletsView, BusinessProfileView } from "../components/booklets";
+import { PilotPanel, type PilotAction } from "../components/pilot-panel";
+import {
+  ClarificationPanel,
+  CommandPalette,
+  OnboardingChecklist,
+  ShortcutHelpModal,
+} from "../components/ux-panels";
 import { Button } from "../components/ui/button";
 type Product = {
   version?: number;
@@ -130,7 +156,7 @@ async function request(
     const d = (await r.json()).detail;
     throw Error(typeof d === "string" ? d : d?.[0]?.msg || "Request failed");
   }
-  return path.endsWith("excel") || path.endsWith("tally-xml") ? r.blob() : r.json();
+  return path.endsWith("excel") || path.endsWith("tally-xml") || path.endsWith("confirmation-pdf") ? r.blob() : r.json();
 }
 const ref = (id: number) => "OP-" + String(id).padStart(4, "0");
 const date = (s: string) =>
@@ -146,6 +172,11 @@ const pages = [
   "Order history",
   "Settings",
   "Order review",
+  "Customers",
+  "Analytics & Health",
+  "Onboarding",
+  "Quotations",
+  "Booklet Studio",
 ];
 const icons = [LayoutDashboard, SquarePlus, Boxes, History, Settings];
 const statuses = ["Approved", "Pending", "Rejected"];
@@ -583,6 +614,44 @@ export default function Page() {
     [q, search] = useState(""),
     [filter, select] = useState(""),
     [editing, edit] = useState<Partial<Product>>(),
+    [collapsed, setCollapsed] = useState(false),
+    [dark, setDark] = useState(false),
+    [cmdOpen, setCmdOpen] = useState(false),
+    [helpOpen, setHelpOpen] = useState(false),
+    [hideSource, setHideSource] = useState(false),
+    [analytics, setAnalytics] = useState<{
+      verified_value: number;
+      partial_value_orders: number;
+      needs_attention: {
+        missing_qty: number;
+        unmatched: number;
+        conflicts: number;
+        incomplete_pricing: number;
+      };
+      top_products: { name: string; count: number }[];
+      top_customers: { name: string; count: number }[];
+      by_source: Record<string, number>;
+    }>(),
+    [catHealth, setCatHealth] = useState<{
+      total_products: number;
+      missing_prices: number;
+      missing_units: number;
+      missing_brands: number;
+    }>(),
+    [customerList, setCustomerList] = useState<{ id: number; name: string }[]>([]),
+    [draftCustomer, setDraftCustomer] = useState(""),
+    [draftRaw, setDraftRaw] = useState(""),
+    [dupMatches, setDupMatches] = useState<
+      { id: number; created: string; status: string; similarity: number; raw: string }[]
+    >([]),
+    [dragActive, setDragActive] = useState(false),
+    [pilotOpen, setPilotOpen] = useState(false),
+    [walkthrough, setWalkthrough] = useState<{
+      title: string;
+      steps: { page: number; text: string }[];
+      index: number;
+    } | null>(null),
+    [compactDensity, setCompactDensity] = useState(false),
     [order, open] = useState<Order>(),
     [lines, update] = useState<Line[]>([]);
   useEffect(() => {
@@ -694,6 +763,76 @@ export default function Page() {
       clearTimeout(timer);
     };
   }, [page, q, filter, sort, offset, revision]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      } else if (e.key === "?" && !["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement)?.tagName)) {
+        e.preventDefault();
+        setHelpOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        setCmdOpen(false);
+        setHelpOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("orderpilot_draft_v1");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.customer) setDraftCustomer(parsed.customer);
+        if (parsed.raw) setDraftRaw(parsed.raw);
+      }
+    } catch {}
+  }, []);
+  useEffect(() => {
+    try {
+      if (draftCustomer || draftRaw) {
+        localStorage.setItem(
+          "orderpilot_draft_v1",
+          JSON.stringify({ customer: draftCustomer, raw: draftRaw }),
+        );
+      } else {
+        localStorage.removeItem("orderpilot_draft_v1");
+      }
+    } catch {}
+  }, [draftCustomer, draftRaw]);
+  useEffect(() => {
+    if (!data) return;
+    request("/analytics/summary").then(setAnalytics).catch(() => {});
+    request("/catalogue/health").then(setCatHealth).catch(() => {});
+    request("/customers?limit=100").then(setCustomerList).catch(() => {});
+  }, [data, revision]);
+  function extractFile(file: File, customerName = draftCustomer) {
+    run(async () => {
+      const params = new URLSearchParams({ filename: file.name || "pasted.png" });
+      if (customerName.trim()) params.set("customer", customerName.trim());
+      const r = await fetch(api + "/orders/extract?" + params.toString(), {
+        method: "POST",
+        headers: {
+          "Content-Type":
+            file.type ||
+            (file.name.endsWith(".csv") ? "text/csv" : "application/octet-stream"),
+          ...session,
+          "Idempotency-Key": crypto.randomUUID(),
+        },
+        body: file,
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw Error(typeof d.detail === "string" ? d.detail : "Extraction failed");
+      }
+      const payload = (await r.json()) as { id: number };
+      return payload.id;
+    }, (id) => showOrder(id));
+  }
   function go(n: number) {
     if (n === 0)
       request("/dashboard")
@@ -916,37 +1055,131 @@ export default function Page() {
   }
   return (
     <>
+      <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        onNavigate={(p, f) => {
+          go(p);
+          if (f !== undefined) select(f);
+        }}
+        onOpenOrder={showOrder}
+        request={request}
+      />
+      <ShortcutHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+      <PilotPanel
+        open={pilotOpen}
+        onClose={() => setPilotOpen(false)}
+        page={page}
+        orderId={page === 5 && order ? order.id : undefined}
+        request={request}
+        onAction={(a: PilotAction) => {
+          if (a.type === "navigate" && a.page !== undefined) {
+            go(a.page);
+            if (a.filter !== undefined) select(a.filter);
+          } else if (a.type === "open_order" && a.order_id) {
+            showOrder(a.order_id);
+          } else if (a.type === "filter_unmatched") {
+            filterMissing(true);
+          } else if (a.type === "walkthrough" && a.walkthrough) {
+            setWalkthrough({
+              title: a.walkthrough.title,
+              steps: a.walkthrough.steps,
+              index: 0,
+            });
+            go(a.walkthrough.steps[0].page);
+          } else if (a.type === "clarify") {
+            setPilotOpen(false);
+            window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+          }
+        }}
+      />
       <header>
         <button aria-label="Menu" onClick={() => toggle(!menu)}>
           <Menu />
         </button>
         OrderPilot AI
       </header>
-      <aside className={menu ? "show" : ""}>
+      <aside className={`${menu ? "show" : ""} ${collapsed ? "collapsed" : ""}`}>
         <div className="logo">
           <span>
             <Send size={21} />
           </span>
-          OrderPilot <em>AI</em>
+          <span className="logo-text">
+            OrderPilot <em>AI</em>
+          </span>
+          <button
+            type="button"
+            className="ml-auto hidden lg:inline-flex text-slate-400 hover:text-white"
+            aria-label="Toggle sidebar"
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          </button>
           <button className="ml-auto lg:hidden" onClick={() => toggle(false)}>
             <X />
           </button>
         </div>
         <small>WORKSPACE</small>
-        {icons.map((Icon, i) => (
-          <button
-            key={i}
-            disabled={viewer && i === 1}
-            className={(page === 5 ? 3 : page) === i ? "active" : ""}
-            onClick={() => go(i)}
-          >
-            <Icon size={18} />
-            {pages[i]}
-          </button>
-        ))}
-        <div className="mt-auto border-t border-slate-700 pt-5 flex items-center gap-3">
+        <button className={page === 0 ? "active" : ""} onClick={() => go(0)}>
+          <LayoutDashboard size={18} />
+          <span className="nav-label">Dashboard</span>
+        </button>
+        <button disabled={viewer} className={page === 1 ? "active" : ""} onClick={() => go(1)}>
+          <SquarePlus size={18} />
+          <span className="nav-label">New order</span>
+        </button>
+        <button
+          className={page === 3 && filter === "Pending" ? "active" : ""}
+          onClick={() => {
+            go(3);
+            select("Pending");
+          }}
+        >
+          <Clock3 size={18} />
+          <span className="nav-label flex-1 text-left">Needs Review</span>
+          {(data.counts.Pending ?? 0) > 0 && (
+            <span className="nav-label text-xs px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+              {data.counts.Pending}
+            </span>
+          )}
+        </button>
+        <small>OPERATIONS &amp; BUSINESS</small>
+        <button className={page === 9 ? "active" : ""} onClick={() => go(9)}>
+          <FileText size={18} />
+          <span className="nav-label">Quotations</span>
+        </button>
+        <button className={(page === 3 && filter !== "Pending") || page === 5 ? "active" : ""} onClick={() => go(3)}>
+          <History size={18} />
+          <span className="nav-label">Order history</span>
+        </button>
+        <button className={page === 2 ? "active" : ""} onClick={() => go(2)}>
+          <Boxes size={18} />
+          <span className="nav-label">Product catalogue</span>
+        </button>
+        <button className={page === 10 ? "active" : ""} onClick={() => go(10)}>
+          <BookOpen size={18} />
+          <span className="nav-label">Booklet Studio</span>
+        </button>
+        <button className={page === 6 ? "active" : ""} onClick={() => go(6)}>
+          <Users size={18} />
+          <span className="nav-label">Customers</span>
+        </button>
+        <small>INTELLIGENCE &amp; ADMIN</small>
+        <button className={page === 7 ? "active" : ""} onClick={() => go(7)}>
+          <BarChart3 size={18} />
+          <span className="nav-label">Analytics &amp; Health</span>
+        </button>
+        <button className={page === 8 ? "active" : ""} onClick={() => go(8)}>
+          <CheckSquare size={18} />
+          <span className="nav-label">Onboarding</span>
+        </button>
+        <button className={page === 4 ? "active" : ""} onClick={() => go(4)}>
+          <Settings size={18} />
+          <span className="nav-label">Settings</span>
+        </button>
+        <div className="mt-auto border-t border-slate-700 pt-4 flex items-center gap-3">
           <Database size={19} />
-          <div>
+          <div className="nav-label">
             {demo ? "Demo workspace" : data.business}
             <div className="text-xs mt-1 text-slate-400">
               {demo ? "Local demo" : "Role · " + data.role}
@@ -954,41 +1187,94 @@ export default function Page() {
           </div>
         </div>
       </aside>
-      <main>
+      <main className={`${collapsed ? "collapsed" : ""} ${compactDensity ? "compact" : ""}`}>
         <div className="bar mb-7">
           <div>
+            <div className="text-xs text-slate-500 mb-1">
+              OrderPilot / {page === 5 && order ? `Order history / ${ref(order.id)}` : pages[page]}
+            </div>
             <h1>{page === 5 && order ? ref(order.id) : pages[page]}</h1>
             <p>
               {
                 [
-                  "Overview of your order activity",
-                  "Paste a customer message for rule-based extraction",
-                  "Manage products and approved aliases",
-                  "Search and review customer orders",
-                  "Workspace configuration",
+                  "Operational overview, triage, and verified order value",
+                  "Paste text, Ctrl+V screenshot, or upload PDF / Excel / CSV",
+                  "Manage products, specifications, and approved aliases",
+                  "Search, filter, and review customer orders",
+                  "Workspace configuration and role permissions",
                   order?.customer || "Customer unspecified",
+                  "Customer profiles, order history, aliases, and repeat orders",
+                  "Catalogue health, top products, and source breakdown",
+                  "Guided workspace setup checklist",
+                  "Create quotations from enquiries, track margins, and convert to orders",
+                  "Design branded PDF product catalogues and customer price lists",
                 ][page]
               }
             </p>
           </div>
-          {page === 2 ? (
-            <Button disabled={!owner} onClick={() => edit({})}>
-              <Plus />
-              Add product
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button type="button" variant="outline" onClick={() => setPilotOpen(!pilotOpen)}>
+              <Compass size={15} /> Ask Pilot
             </Button>
-          ) : (
-            page !== 1 &&
-            page !== 5 && (
-              <Button disabled={viewer} onClick={() => go(1)}>
+            <Button type="button" variant="outline" onClick={() => setCmdOpen(true)}>
+              <Search size={15} /> Search (Ctrl+K)
+            </Button>
+            <Button type="button" variant="outline" aria-label="Toggle theme" onClick={() => setDark(!dark)}>
+              {dark ? <Sun size={15} /> : <Moon size={15} />}
+            </Button>
+            <Button type="button" variant="outline" aria-label="Keyboard shortcuts" onClick={() => setHelpOpen(true)}>
+              <HelpCircle size={15} />
+            </Button>
+            {page === 2 ? (
+              <Button disabled={!owner} onClick={() => edit({})}>
                 <Plus />
-                New order
+                Add product
               </Button>
-            )
-          )}
+            ) : (
+              page !== 1 &&
+              page !== 5 && (
+                <Button disabled={viewer} onClick={() => go(1)}>
+                  <Plus />
+                  New order
+                </Button>
+              )
+            )}
+          </div>
         </div>
         {demo && (
           <div className="mb-4 text-xs font-medium text-blue-700 flex items-center gap-2">
             <Database size={14} /> Demo data · Isolated local workspace
+          </div>
+        )}
+        {walkthrough && (
+          <div className="mb-4 p-3 rounded-xl border border-blue-200 bg-blue-50/70 flex flex-wrap items-center justify-between gap-3 text-sm">
+            <div>
+              <b className="text-blue-900">
+                {walkthrough.title} · Step {walkthrough.index + 1} of {walkthrough.steps.length}
+              </b>
+              <p className="text-blue-800">{walkthrough.steps[walkthrough.index].text}</p>
+            </div>
+            <div className="flex gap-2">
+              {walkthrough.index + 1 < walkthrough.steps.length ? (
+                <Button
+                  type="button"
+                  onClick={() => {
+                    const next = walkthrough.index + 1;
+                    setWalkthrough({ ...walkthrough, index: next });
+                    go(walkthrough.steps[next].page);
+                  }}
+                >
+                  Next step
+                </Button>
+              ) : (
+                <Button type="button" onClick={() => setWalkthrough(null)}>
+                  Finish
+                </Button>
+              )}
+              <Button type="button" variant="outline" onClick={() => setWalkthrough(null)}>
+                Skip
+              </Button>
+            </div>
           </div>
         )}
         {error && (
@@ -999,47 +1285,73 @@ export default function Page() {
         <fieldset disabled={busy} className="grid min-w-0 gap-5">
           {page === 0 && (
             <>
-              <div className="metrics">
-                {[ClipboardList, Clock3, CircleCheck, PackageSearch].map(
-                  (Icon, i) => (
-                    <section key={i}>
-                      <div className="flex items-center gap-3">
-                        <span>
-                          <Icon size={19} />
-                        </span>
-                        {
-                          [
-                            "Total orders",
-                            "Pending approvals",
-                            "Approved orders",
-                            "Unmatched products",
-                          ][i]
-                        }
-                      </div>
-                      <strong>
-                        {
-                          [
-                            data.total,
-                            data.counts.Pending ?? 0,
-                            data.counts.Approved ?? 0,
-                            data.unmatched,
-                          ][i]
-                        }
-                      </strong>
-                    </section>
-                  ),
-                )}
-              </div>
-              <div className="bar text-slate-600">
-                <span>
-                  Today {data.today} · AI jobs waiting {data.jobs.Queued ?? 0} ·
-                  Processing {data.jobs.Processing ?? 0} · Failed{" "}
-                  {data.jobs.Failed ?? 0}
-                </span>
-                <button className="link" onClick={() => go(0)}>
-                  Refresh
+              <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+                <button
+                  type="button"
+                  className="p-4 text-left hover:bg-slate-50 transition-colors"
+                  onClick={() => go(3)}
+                >
+                  <div className="text-xs font-medium text-slate-500">Orders today · Total {data.total}</div>
+                  <div className="text-2xl font-semibold mt-1 text-slate-900">{data.today}</div>
+                </button>
+                <button
+                  type="button"
+                  className="p-4 text-left hover:bg-slate-50 transition-colors"
+                  onClick={() => {
+                    go(3);
+                    select("Pending");
+                  }}
+                >
+                  <div className="text-xs font-medium text-slate-500">Pending review</div>
+                  <div className="text-2xl font-semibold mt-1 text-amber-600">{data.counts.Pending ?? 0}</div>
+                </button>
+                <button
+                  type="button"
+                  className="p-4 text-left hover:bg-slate-50 transition-colors"
+                  onClick={() => {
+                    go(3);
+                    select("Approved");
+                  }}
+                >
+                  <div className="text-xs font-medium text-slate-500">Approved orders</div>
+                  <div className="text-2xl font-semibold mt-1 text-emerald-600">{data.counts.Approved ?? 0}</div>
+                </button>
+                <button
+                  type="button"
+                  className="p-4 text-left hover:bg-slate-50 transition-colors"
+                  onClick={() => go(7)}
+                >
+                  <div className="text-xs font-medium text-slate-500">
+                    Verified value{analytics?.partial_value_orders ? " (Partial)" : ""}
+                  </div>
+                  <div className="text-2xl font-semibold mt-1 text-slate-900">
+                    ₹{(analytics?.verified_value ?? 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}
+                  </div>
                 </button>
               </div>
+              {analytics && (
+                <div className="bg-white border border-slate-200 border-l-4 border-l-amber-500 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-semibold text-slate-700 mr-1">Needs attention:</span>
+                    <button className="px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400" onClick={() => { go(3); select("Pending"); }}>
+                      Unmatched <b>{analytics.needs_attention.unmatched}</b>
+                    </button>
+                    <button className="px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400" onClick={() => { go(3); select("Pending"); }}>
+                      Missing qty <b>{analytics.needs_attention.missing_qty}</b>
+                    </button>
+                    <button className="px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400" onClick={() => { go(3); select("Pending"); }}>
+                      Conflicts <b>{analytics.needs_attention.conflicts}</b>
+                    </button>
+                    <button className="px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400" onClick={() => { go(3); select("Pending"); }}>
+                      Incomplete pricing <b>{analytics.needs_attention.incomplete_pricing}</b>
+                    </button>
+                    <span className="px-2.5 py-1 rounded-md border border-slate-200 text-slate-600">
+                      Failed jobs <b>{data.jobs.Failed ?? 0}</b>
+                    </span>
+                  </div>
+                  <button className="link text-xs" onClick={() => go(0)}>Refresh</button>
+                </div>
+              )}
               <Trends data={data} />
             </>
           )}
@@ -1054,6 +1366,30 @@ export default function Page() {
                 </div>
               ) : (
                 <>
+                  <div className="flex flex-wrap gap-2 mb-4 border-b border-slate-200 pb-3 text-sm">
+                    {[
+                      ["", "All orders"],
+                      ["Pending", "Ready for review"],
+                      ["Approved", "Approved"],
+                      ["Rejected", "Rejected"],
+                    ].map(([val, lbl]) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        onClick={() => {
+                          skip(0);
+                          select(val);
+                        }}
+                        className={`px-3 py-1.5 rounded-lg transition-colors ${
+                          filter === val
+                            ? "bg-blue-600 text-white font-medium"
+                            : "text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
                   {tools(statuses, "Search orders or customers")}
                   <div className="bar mb-4">
                     <select
@@ -1125,19 +1461,88 @@ export default function Page() {
             </section>
           )}
           {page === 1 && (
-            <section>
+            <section
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items || []);
+                const img = items.find((it) => it.type.startsWith("image/"));
+                if (img) {
+                  const file = img.getAsFile();
+                  if (file) {
+                    e.preventDefault();
+                    extractFile(file);
+                  }
+                }
+              }}
+            >
+              {dupMatches.length > 0 && (
+                <div className="mb-4 p-4 rounded-xl border border-amber-300 bg-amber-50 grid gap-2 text-sm">
+                  <b className="text-amber-900 flex items-center gap-2">
+                    <AlertTriangle size={16} /> Possible duplicate order detected
+                  </b>
+                  {dupMatches.map((d) => (
+                    <div key={d.id} className="flex items-center justify-between gap-2">
+                      <span>{ref(d.id)} ({d.status}, {d.similarity}% match): {d.raw}</span>
+                      <button type="button" className="link" onClick={() => showOrder(d.id)}>
+                        View previous order
+                      </button>
+                    </div>
+                  ))}
+                  <div className="flex gap-2 mt-1">
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        const rawText = draftRaw;
+                        const custText = draftCustomer;
+                        setDupMatches([]);
+                        run(
+                          () =>
+                            request("/orders", {
+                              customer: custText || null,
+                              raw: rawText,
+                            }),
+                          (id) => {
+                            setDraftCustomer("");
+                            setDraftRaw("");
+                            showOrder(id);
+                          },
+                        );
+                      }}
+                    >
+                      Continue as new order
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => setDupMatches([])}>
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              )}
               <form
                 className="grid gap-5"
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  const f = new FormData(e.currentTarget);
+                  const custVal = draftCustomer.trim() || null;
+                  const rawVal = draftRaw;
+                  try {
+                    const dup = await request("/orders/check-duplicate", {
+                      customer: custVal,
+                      raw: rawVal,
+                    });
+                    if (dup.duplicates?.length) {
+                      setDupMatches(dup.duplicates);
+                      return;
+                    }
+                  } catch {}
                   run(
                     () =>
                       request("/orders", {
-                        customer: f.get("customer") || null,
-                        raw: f.get("raw"),
+                        customer: custVal,
+                        raw: rawVal,
                       }),
-                    (id) => showOrder(id),
+                    (id) => {
+                      setDraftCustomer("");
+                      setDraftRaw("");
+                      showOrder(id);
+                    },
                   );
                 }}
               >
@@ -1145,62 +1550,82 @@ export default function Page() {
                   Customer (optional)
                   <input
                     name="customer"
+                    list="recent-customers"
+                    value={draftCustomer}
+                    onChange={(e) => setDraftCustomer(e.target.value)}
                     placeholder="Business or customer name"
                   />
+                  <datalist id="recent-customers">
+                    {customerList.map((c) => (
+                      <option key={c.id} value={c.name} />
+                    ))}
+                  </datalist>
                 </label>
                 <label>
-                  Original order
+                  Original order (supports Hinglish, Devanagari, or Ctrl+V screenshot)
                   <textarea
                     required
                     name="raw"
                     maxLength={12000}
-                    rows={9}
+                    rows={8}
+                    value={draftRaw}
+                    onChange={(e) => setDraftRaw(e.target.value)}
                     placeholder="Bhai Havells 1.5 sqmm red wire 10 coil, Anchor 6A switch 4 dabbe"
                   />
                 </label>
-                <p>
-                  Separate products with commas or new lines. End each with
-                  quantity and unit. Missing details stay blank for review.
-                </p>
+                <div className="bar">
+                  <p>
+                    Draft auto-saved locally. Separate products with commas or new lines.
+                  </p>
+                  {(draftCustomer || draftRaw) && (
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => {
+                        setDraftCustomer("");
+                        setDraftRaw("");
+                        setDupMatches([]);
+                      }}
+                    >
+                      Clear draft
+                    </button>
+                  )}
+                </div>
                 <Button className="justify-self-start">
-                  Extract and review <ArrowRight />
+                  Read order <ArrowRight />
                 </Button>
               </form>
-              <div className="mt-6 border-t border-slate-200 pt-5 grid gap-3">
-                <b>Or upload a purchase order document</b>
+              <div
+                className={`mt-6 border-2 border-dashed rounded-xl p-6 grid gap-3 text-center ${
+                  dragActive ? "border-blue-500 bg-blue-50/40" : "border-slate-300"
+                }`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) extractFile(file);
+                }}
+              >
+                <div className="flex justify-center text-blue-600">
+                  <UploadCloud size={28} />
+                </div>
+                <b>Drag &amp; drop a purchase order, or Ctrl+V a screenshot</b>
                 <p>
                   Supports WhatsApp screenshots (JPG, PNG), PDFs, Excel (XLSX) and CSV up to 5 MiB.
                 </p>
-                <label>
-                  Document file
+                <label className="justify-self-center">
                   <input
                     type="file"
                     accept=".jpg,.jpeg,.png,.pdf,.xlsx,.csv,image/jpeg,image/png,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+                    capture="environment"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
-                      if (!file) return;
-                      const formEl = e.currentTarget.closest("section")?.querySelector("form");
-                      const custInput = formEl?.querySelector<HTMLInputElement>('input[name="customer"]');
-                      const cust = custInput?.value?.trim() || "";
-                      run(async () => {
-                        const params = new URLSearchParams({ filename: file.name });
-                        if (cust) params.set("customer", cust);
-                        const r = await fetch(api + "/orders/extract?" + params.toString(), {
-                          method: "POST",
-                          headers: {
-                            "Content-Type": file.type || (file.name.endsWith(".csv") ? "text/csv" : "application/octet-stream"),
-                            ...session,
-                            "Idempotency-Key": crypto.randomUUID(),
-                          },
-                          body: file,
-                        });
-                        if (!r.ok) {
-                          const d = await r.json().catch(() => ({}));
-                          throw Error(typeof d.detail === "string" ? d.detail : "Extraction failed");
-                        }
-                        const payload = (await r.json()) as { id: number };
-                        return payload.id;
-                      }, (id) => showOrder(id));
+                      if (file) extractFile(file);
                       e.target.value = "";
                     }}
                   />
@@ -1434,16 +1859,44 @@ export default function Page() {
                   }{" "}
                   conflicting
                 </p>
-                {!frozen && (
-                  <button
-                    className="link mt-3"
-                    onClick={() => filterMissing(!onlyMissing)}
-                  >
-                    {onlyMissing ? "Show all lines" : "Unmatched only"}
-                  </button>
-                )}
+                <div className="bar mt-3">
+                  {!frozen && (
+                    <button
+                      className="link"
+                      onClick={() => filterMissing(!onlyMissing)}
+                    >
+                      {onlyMissing ? "Show all lines" : "Unmatched only"}
+                    </button>
+                  )}
+                  <div className="flex gap-3">
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => setHideSource(!hideSource)}
+                    >
+                      {hideSource ? "Show source" : "Hide source"}
+                    </button>
+                    {!frozen && (
+                      <button
+                        type="button"
+                        className="link"
+                        onClick={() => {
+                          const items = Array.from(document.querySelectorAll("[data-item]"));
+                          const idx = lines.findIndex((l) => unmatched(l) || !l.quantity || !l.unit);
+                          if (idx >= 0 && items[idx]) {
+                            items[idx].scrollIntoView({ behavior: "smooth", block: "center" });
+                            items[idx].querySelector("input")?.focus();
+                          }
+                        }}
+                      >
+                        <ChevronLeft size={14} /> Next issue
+                      </button>
+                    )}
+                  </div>
+                </div>
               </section>
-              <div className="grid lg:grid-cols-[32%_1fr] gap-5 items-start">
+              <div className={`grid gap-5 items-start ${hideSource ? "grid-cols-1" : "lg:grid-cols-[40%_1fr]"}`}>
+                {!hideSource && (
                 <section>
                   <h2>Original order</h2>
                   <p>
@@ -1476,6 +1929,7 @@ export default function Page() {
                     </p>
                   ))}
                 </section>
+                )}
                 <div className="grid gap-4 min-w-0">
                   {onlyMissing && lines.every((l) => l.product_id) && (
                     <p>All lines have a selection.</p>
@@ -1545,7 +1999,7 @@ export default function Page() {
                             </b>{" "}
                             · {a.method}
                             {["fuzzy", "specification"].includes(a.method)
-                              ? " · Similarity " + a.score + "/100"
+                              ? " · Close text match"
                               : ""}
                             {a.matched.length > 0 && (
                               <p>Matched · {a.matched.join(", ")}</p>
@@ -1814,29 +2268,31 @@ export default function Page() {
                         <Plus />
                         Add item
                       </button>
-                      <div className="flex gap-3 flex-wrap">
-                        <Button
-                          disabled={!owner}
-                          variant="destructive"
-                          onClick={() =>
-                            confirm("Reject this order permanently?") &&
-                            submit("Rejected")
-                          }
-                        >
-                          Reject
-                        </Button>
-                        <Button
-                          variant="outline"
-                          onClick={() => update(order.lines.map((l) => ({ ...l })))}
-                        >
-                          Undo unsaved
-                        </Button>
-                        <Button
-                          variant="outline"
-                          onClick={() => submit("Pending")}
-                        >
-                          Save changes
-                        </Button>
+                      <div className="sticky-bar flex gap-3 flex-wrap items-center justify-between">
+                        <div className="flex gap-2 flex-wrap">
+                          <Button
+                            disabled={!owner}
+                            variant="destructive"
+                            onClick={() =>
+                              confirm("Reject this order permanently?") &&
+                              submit("Rejected")
+                            }
+                          >
+                            Reject
+                          </Button>
+                          <Button
+                            variant="outline"
+                            onClick={() => update(order.lines.map((l) => ({ ...l })))}
+                          >
+                            Undo unsaved
+                          </Button>
+                          <Button
+                            variant="outline"
+                            onClick={() => submit("Pending")}
+                          >
+                            Save changes
+                          </Button>
+                        </div>
                         <Button
                           disabled={
                             !owner ||
@@ -1859,6 +2315,7 @@ export default function Page() {
                           Approve order
                         </Button>
                       </div>
+                      <ClarificationPanel orderId={order.id} request={request} />
                     </>
                   )}
                   {!viewer && order.status === "Approved" && (
@@ -1940,31 +2397,192 @@ export default function Page() {
                         <Download />
                         Tally XML
                       </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          run(
+                            async () => {
+                              const blob = await request(
+                                "/orders/" + order.id + "/confirmation-pdf",
+                                {},
+                              );
+                              const a = document.createElement("a");
+                              a.href = URL.createObjectURL(blob);
+                              a.download =
+                                (demo ? "DEMO-" : "") + "Confirmation-" + ref(order.id) + ".pdf";
+                              a.click();
+                              setTimeout(
+                                () => URL.revokeObjectURL(a.href),
+                                30000,
+                              );
+                            },
+                            () => showOrder(order.id),
+                          )
+                        }
+                      >
+                        <FileText />
+                        Confirmation PDF
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          run(
+                            async () => {
+                              const res = await request("/orders/" + order.id + "/repeat", {});
+                              return res.id;
+                            },
+                            (id) => showOrder(id),
+                          )
+                        }
+                      >
+                        <Repeat />
+                        Repeat order
+                      </Button>
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          const followUp = prompt(
+                            "Optional follow-up order text (leave blank to copy lines as a revision draft):",
+                          );
+                          if (followUp !== null)
+                            run(
+                              async () => {
+                                const res = await request("/orders/" + order.id + "/revise", {
+                                  raw: followUp || null,
+                                });
+                                return res.id;
+                              },
+                              (id) => showOrder(id),
+                            );
+                        }}
+                      >
+                        <GitBranch />
+                        Revise
+                      </Button>
                     </div>
                   )}
                 </div>
               </div>
             </>
           )}
+          {page === 6 && (
+            <CustomersView request={request} onOpenOrder={showOrder} />
+          )}
+          {page === 7 && (
+            <div className="grid gap-5">
+              {catHealth && (
+                <section className="grid gap-3">
+                  <div className="bar">
+                    <h2>Catalogue Health</h2>
+                    <button className="link" onClick={() => go(2)}>
+                      Open Catalogue <ArrowRight />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                    <div className="border border-slate-200 rounded-lg p-3">
+                      <div className="text-slate-500">Total products</div>
+                      <strong className="text-xl">{catHealth.total_products}</strong>
+                    </div>
+                    <div className="border border-slate-200 rounded-lg p-3">
+                      <div className="text-slate-500">Missing prices</div>
+                      <strong className="text-xl text-amber-600">{catHealth.missing_prices}</strong>
+                    </div>
+                    <div className="border border-slate-200 rounded-lg p-3">
+                      <div className="text-slate-500">Missing units</div>
+                      <strong className="text-xl text-amber-600">{catHealth.missing_units}</strong>
+                    </div>
+                    <div className="border border-slate-200 rounded-lg p-3">
+                      <div className="text-slate-500">Missing brands</div>
+                      <strong className="text-xl">{catHealth.missing_brands}</strong>
+                    </div>
+                  </div>
+                </section>
+              )}
+              {analytics && (
+                <div className="grid md:grid-cols-2 gap-5">
+                  <section className="grid gap-2">
+                    <b>Top ordered products</b>
+                    {analytics.top_products.map((tp) => (
+                      <div key={tp.name} className="flex justify-between text-sm border-b border-slate-100 py-1.5">
+                        <span className="truncate">{tp.name}</span>
+                        <b>{tp.count}</b>
+                      </div>
+                    ))}
+                    {analytics.top_products.length === 0 && <p className="text-sm text-slate-500">No product history yet.</p>}
+                  </section>
+                  <section className="grid gap-2">
+                    <b>Top customers</b>
+                    {analytics.top_customers.map((tc) => (
+                      <div key={tc.name} className="flex justify-between text-sm border-b border-slate-100 py-1.5">
+                        <span className="truncate">{tc.name}</span>
+                        <b>{tc.count}</b>
+                      </div>
+                    ))}
+                    {analytics.top_customers.length === 0 && <p className="text-sm text-slate-500">No customer history yet.</p>}
+                  </section>
+                </div>
+              )}
+            </div>
+          )}
+          {page === 8 && (
+            <OnboardingChecklist
+              totalProducts={catHealth?.total_products ?? 0}
+              totalOrders={data.total}
+              approvedOrders={data.counts.Approved ?? 0}
+              customerCount={customerList.length}
+              onNavigate={go}
+            />
+          )}
+          {page === 9 && (
+            <QuotationsView
+              api={api}
+              headers={session}
+              owner={owner}
+              request={request}
+              onOpenOrder={showOrder}
+            />
+          )}
+          {page === 10 && (
+            <BookletsView
+              api={api}
+              headers={session}
+              owner={owner}
+              request={request}
+            />
+          )}
           {page === 4 && (
-            <section className="grid gap-4">
+            <div className="grid gap-5">
+              <BusinessProfileView owner={owner} request={request} />
+              <section className="grid gap-4">
               <h2>Workspace configuration</h2>
               <p>
                 Business · {data.business} · {data.role}
               </p>
               <p>
-                Extraction · Local rules. Optional AI suggestions ?{" "}
+                Extraction · Local rules. Optional AI suggestions ·{" "}
                 {data.provider}
               </p>
               <p>
-                Matching · SKU, name, approved aliases, then fuzzy suggestions
-                (65% minimum, 6 point margin).
+                Matching · SKU, barcode, customer alias, business alias, name, then specification-safe suggestions.
               </p>
               <p>
-                Excel · Set EXPORT_HEADERS in .env and restart the API. Tally
-                compatibility is unverified.
+                Excel &amp; Tally · Export Excel, TallyPrime Excel, Tally XML, and Order Confirmation PDF are available on approved orders. Tally desktop import remains unverified.
               </p>
+              <div className="border-t border-slate-200 pt-4 flex items-center justify-between">
+                <div>
+                  <b>Table density</b>
+                  <p className="text-xs text-slate-500">Choose compact or comfortable row spacing</p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setCompactDensity(!compactDensity)}
+                >
+                  {compactDensity ? "Compact" : "Comfortable"}
+                </Button>
+              </div>
             </section>
+            </div>
           )}
         </fieldset>
       </main>

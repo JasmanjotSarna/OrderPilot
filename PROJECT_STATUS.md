@@ -10,14 +10,14 @@ OrderPilot AI is an intelligent B2B SaaS order desk for Indian electrical wholes
 - **Frontend:** `frontend/` — Next.js 16 static export (`out/`), TypeScript, Tailwind CSS. Only `NEXT_PUBLIC_API_URL` in static UI.
 - **Backend:** `backend/` — FastAPI, SQLAlchemy 2.1, Pydantic 2.14, Alembic 1.20, Python 3.14.
 - **Extraction & OCR:** `backend/api/extraction.py` (CSV/XLSX/digital PDF deterministic parsers, Pillow preprocessing, `pypdfium2` + `rapidocr-onnxruntime` local CPU OCR), `backend/api/ai_providers.py` (strict schemas, zero-spend switch, Gemini/Ollama adapters).
-- **Database:** SQLite (`backend/data/demo.db`, `orders.db`) and PostgreSQL 17.12 with Forced Row-Level Security (`pilot.tenant`). Migrations: `eeb3a0df6c9c_initial.py` -> `v2_queue.py` -> `v4_catalogue.py` -> `v5_phase45.py` -> `v6_tally.py`.
+- **Database:** SQLite (`backend/data/demo.db`, `orders.db`) and PostgreSQL 17.12 with Forced Row-Level Security (`pilot.tenant`). Migrations: `eeb3a0df6c9c_initial.py` -> `v2_queue.py` -> `v4_catalogue.py` -> `v5_phase45.py` -> `v6_tally.py` -> `v7_ux.py` -> `v8_sales_workspace.py`.
 
 ## Last Verified Milestone
-- **Phase 4.5, Phase 5, and Phase 6 (Initial TallyPrime Export Profiles, Tally Excel & Sales Order XML)** — Implemented & verified locally on 25 Dec 2026.
+- **Phase 5C, 5D, 5E (Business Profile, Smart Quotations, Decimal Financial Engine, Private Margin Calculator, 4 Quotation PDFs, 5 Booklet PDFs, Price Lists)** — Implemented & verified locally on 25 Dec 2026.
 
 ## Current Test Results (25 Dec 2026)
-- **SQLite pytest suite:** `30 passed`
-- **PostgreSQL 17.12 integration suite:** `25 passed` (`test_tenants.py`, `test_phase4.py`, `test_phase4_5.py`, `test_phase5.py`, `test_phase6.py`)
+- **SQLite pytest suite:** `34 passed`
+- **PostgreSQL 17.12 integration suite:** `29 passed` (`test_tenants.py`, `test_phase4.py`, `test_phase4_5.py`, `test_phase5.py`, `test_phase6.py`, `test_ux.py`, `test_pilot.py`, `test_sales_workspace.py`)
 - **Ruff & Mypy:** `All checks passed!` / `0 errors` across 19 source files
 - **Playwright Edge workflow (`phase4_browser.py`):** Passed
 - **SQLite backup & restore drill (`manage.py restore-check`):** `RESTORE_OK`

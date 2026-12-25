@@ -181,6 +181,11 @@ class Customer(Owned, Base):
     __tablename__ = "customers"
     id: Mapped[int] = col(primary_key=True)
     name: Mapped[str]
+    contact_person: Mapped[str | None] = col(String(200), default=None)
+    phone: Mapped[str | None] = col(String(60), default=None)
+    email: Mapped[str | None] = col(String(200), default=None)
+    address: Mapped[str | None] = col(String(500), default=None)
+    notes: Mapped[str | None] = col(String(1000), default=None)
     __table_args__ = (
         UniqueConstraint("business_id", "name"),
         UniqueConstraint("business_id", "id"),
@@ -192,6 +197,8 @@ class Order(Owned, Base):
     __tablename__ = "orders"
     id: Mapped[int] = col(primary_key=True)
     customer_id: Mapped[int | None]
+    parent_order_id: Mapped[int | None] = col(default=None)
+    source_type: Mapped[str] = col(String(40), default="text", server_default="text")
     __table_args__ = (
         UniqueConstraint("business_id", "id"),
         ForeignKeyConstraint(
@@ -1454,13 +1461,19 @@ def login(credentials: Credentials):
         raise HTTPException(401, "Sign in failed") from None
 
 
-from api import catalogue, queries, tally
+from api import catalogue, pilot, queries, sales, tally, ux
 
 queries.register(app)
 
 catalogue.register(app)
 
 tally.register(app)
+
+ux.register(app)
+
+pilot.register(app)
+
+sales.register(app)
 
 
 class Rematch(Input):

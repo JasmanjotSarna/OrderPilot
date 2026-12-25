@@ -80,7 +80,7 @@ with TestClient(main.app) as client, sync_playwright() as pw:
     page.locator("textarea").fill(
         "Bhai EL-000 3 pcs aur counter favourite 2 pcs bhej do"
     )
-    click("Extract and review")
+    click("Read order")
     qty = page.get_by_label("Quantity", exact=True)
     assert qty.first.input_value() == "3" and qty.nth(1).input_value() == "2"
     qty.first.fill("4")
@@ -101,7 +101,7 @@ with TestClient(main.app) as client, sync_playwright() as pw:
     assert load_workbook(export.value.path().open("rb")).worksheets
     click("New order")
     page.locator("textarea").fill("counter favourite 3 pcs")
-    click("Extract and review")
+    click("Read order")
     page.get_by_text("Approved Alias", exact=False).first.wait_for()
     page.reload()
     click("Order history")
