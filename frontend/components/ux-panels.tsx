@@ -256,27 +256,32 @@ export function ShortcutHelpModal({
 }
 
 export function OnboardingChecklist({
+  profileConfigured,
   totalProducts,
+  healthyCatalogue,
   totalOrders,
   approvedOrders,
+  exportsTotal,
   customerCount,
   onNavigate,
 }: {
+  profileConfigured: boolean;
   totalProducts: number;
+  healthyCatalogue: boolean;
   totalOrders: number;
   approvedOrders: number;
+  exportsTotal: number;
   customerCount: number;
   onNavigate: (page: number) => void;
 }) {
   const steps = [
-    { label: "1. Business workspace configured", done: true, page: 4 },
-    { label: "2. Industry selected (Electrical Wholesale)", done: true, page: 4 },
-    { label: "3. Import product catalogue (CSV / XLSX)", done: totalProducts > 0, page: 2 },
-    { label: "4. Verify catalogue units & prices", done: totalProducts >= 5, page: 7 },
-    { label: "5. Register or select a customer", done: customerCount > 0, page: 6 },
-    { label: "6. Process first Hinglish or document order", done: totalOrders > 0, page: 1 },
-    { label: "7. Review and approve an order", done: approvedOrders > 0, page: 3 },
-    { label: "8. Download Excel, Tally XML, or Confirmation PDF", done: approvedOrders > 0, page: 3 },
+    { label: "1. Configure business profile & industry", done: profileConfigured, page: 4 },
+    { label: "2. Import product catalogue (CSV / XLSX)", done: totalProducts > 0, page: 2 },
+    { label: "3. Verify catalogue units & prices", done: totalProducts > 0 && healthyCatalogue, page: 7 },
+    { label: "4. Register or select a customer", done: customerCount > 0, page: 6 },
+    { label: "5. Process first Hinglish or document order", done: totalOrders > 0, page: 1 },
+    { label: "6. Review and approve an order", done: approvedOrders > 0, page: 3 },
+    { label: "7. Download Excel, Tally XML, or Confirmation PDF", done: exportsTotal > 0, page: 3 },
   ];
   const completed = steps.filter((s) => s.done).length;
   return (

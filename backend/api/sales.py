@@ -531,32 +531,46 @@ def register(app: FastAPI) -> None:
             raise HTTPException(409, "Only Draft quotations can be edited directly; create a revision.")
         if data.version is not None and data.version != q.version:
             raise HTTPException(409, "Quotation changed concurrently. Reload first.")
+        fields = data.model_fields_set
+        existing_charges = q.charges or {}
+        tax_inc = data.tax_inclusive if "tax_inclusive" in fields else bool(q.tax_inclusive)
+        d_pct = data.doc_discount_pct if "doc_discount_pct" in fields else float(existing_charges.get("doc_discount_pct", 0))
+        d_fix = data.doc_discount_fixed if "doc_discount_fixed" in fields else float(existing_charges.get("doc_discount_fixed", 0))
+        ch_freight = data.freight if "freight" in fields else float(existing_charges.get("freight", 0))
+        ch_packing = data.packing if "packing" in fields else float(existing_charges.get("packing", 0))
+        ch_ins = data.insurance if "insurance" in fields else float(existing_charges.get("insurance", 0))
+        ch_other = data.other_charges if "other_charges" in fields else float(existing_charges.get("other_charges", 0))
         calc = finance.calculate_quotation(
             [ln.model_dump() for ln in data.lines],
-            tax_inclusive=data.tax_inclusive,
-            doc_discount_pct=data.doc_discount_pct,
-            doc_discount_fixed=data.doc_discount_fixed,
-            freight=data.freight,
-            packing=data.packing,
-            insurance=data.insurance,
-            other_charges=data.other_charges,
+            tax_inclusive=tax_inc,
+            doc_discount_pct=d_pct,
+            doc_discount_fixed=d_fix,
+            freight=ch_freight,
+            packing=ch_packing,
+            insurance=ch_ins,
+            other_charges=ch_other,
         )
-        q.subject = data.subject
-        q.enquiry_ref = data.enquiry_ref
-        q.valid_until = data.valid_until
-        q.tax_inclusive = data.tax_inclusive
+        if "subject" in fields:
+            q.subject = data.subject
+        if "enquiry_ref" in fields:
+            q.enquiry_ref = data.enquiry_ref
+        if "valid_until" in fields:
+            q.valid_until = data.valid_until
+        q.tax_inclusive = tax_inc
         q.charges = {
-            "doc_discount_pct": data.doc_discount_pct,
-            "doc_discount_fixed": data.doc_discount_fixed,
-            "freight": data.freight,
-            "packing": data.packing,
-            "insurance": data.insurance,
-            "other_charges": data.other_charges,
+            "doc_discount_pct": d_pct,
+            "doc_discount_fixed": d_fix,
+            "freight": ch_freight,
+            "packing": ch_packing,
+            "insurance": ch_ins,
+            "other_charges": ch_other,
         }
         q.lines = calc["lines"]
         q.totals = calc["totals"]
-        q.notes = data.notes
-        q.terms = data.terms
+        if "notes" in fields:
+            q.notes = data.notes
+        if "terms" in fields:
+            q.terms = data.terms
         q.version += 1
         q.updated = m.now()
         m.audit(db, "quotation.update", q.number)
@@ -571,9 +585,22 @@ def register(app: FastAPI) -> None:
             "Finalized", "Sent", "Revision Requested", "Accepted", "Rejected", "Expired", "Cancelled"
         ],
     ):
+        m.require(db, "owner", "operator")
         q = m.record(db, Quotation, key)
+        allowed: dict[str, set[str]] = {
+            "Draft": {"Finalized", "Cancelled"},
+            "Finalized": {"Sent", "Accepted", "Revision Requested", "Rejected", "Expired", "Cancelled"},
+            "Sent": {"Accepted", "Revision Requested", "Rejected", "Expired", "Cancelled"},
+            "Revision Requested": {"Finalized", "Cancelled"},
+        }
+        if status not in allowed.get(q.status, set()):
+            raise HTTPException(
+                409,
+                f"Cannot move quotation from {q.status} to {status}. Finalize draft before sending or accepting.",
+            )
         if status == "Finalized":
-            m.require(db, "owner", "operator")
+            if not q.lines or not any(ln.get("kind") != "heading" for ln in q.lines):
+                raise HTTPException(422, "Add at least one item before finalizing")
             q.business_snapshot = _biz_snapshot(db)
         q.status = status
         q.updated = m.now()
@@ -621,7 +648,12 @@ def register(app: FastAPI) -> None:
 
     @app.post("/quotations/{key}/convert")
     def convert_quotation_to_order(key: int, db: m.DB):
-        q = m.record(db, Quotation, key)
+        m.require(db, "owner", "operator")
+        q = db.scalar(
+            m.scoped(db, Quotation).where(Quotation.id == key).with_for_update()
+        )
+        if not q:
+            raise HTTPException(404, "Record no longer exists")
         if q.converted_order_id is not None or q.status == "Converted to Order":
             raise HTTPException(409, "Quotation has already been converted to an order")
         if q.status not in ("Accepted", "Finalized", "Sent"):
@@ -636,6 +668,14 @@ def register(app: FastAPI) -> None:
                     "product_id": ln.get("product_id"),
                     "quantity": ln.get("quantity"),
                     "unit": ln.get("unit"),
+                    "unit_price": ln.get("unit_price"),
+                    "discount_pct": ln.get("discount_pct", 0),
+                    "discount_fixed": ln.get("discount_fixed", 0),
+                    "tax_rate": ln.get("tax_rate", 0),
+                    "line_total": ln.get("line_total"),
+                    "quotation_id": q.id,
+                    "quotation_number": q.number,
+                    "charges": q.charges,
                     "original": f"{ln['name']} ({q.number})",
                     "status": "Manual Match" if ln.get("product_id") else "Product Not Found",
                     "reason": f"Quotation {q.number}",
@@ -648,7 +688,7 @@ def register(app: FastAPI) -> None:
             business_id=db.info["bid"],
             customer_id=q.customer_id,
             source_type="quotation",
-            raw=f"Converted from {q.number}",
+            raw=f"Converted from {q.number} | Terms: {q.terms or 'Standard'}",
             lines=order_lines,
         )
         db.add(order)
@@ -678,7 +718,14 @@ def register(app: FastAPI) -> None:
                 costs[p.id] = float(raw_cost) if raw_cost is not None else None
             except (TypeError, ValueError):
                 costs[p.id] = None
-        return finance.calculate_margin(q.lines, costs, target_margin_pct=target_margin)
+        ch = q.charges or {}
+        return finance.calculate_margin(
+            q.lines,
+            costs,
+            target_margin_pct=target_margin,
+            doc_discount_pct=ch.get("doc_discount_pct", 0),
+            doc_discount_fixed=ch.get("doc_discount_fixed", 0),
+        )
 
     @app.post("/quotations/{key}/pdf")
     def quotation_pdf(

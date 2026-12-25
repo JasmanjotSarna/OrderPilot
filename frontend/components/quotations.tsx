@@ -24,10 +24,22 @@ type Quotation = {
   number: string;
   status: string;
   subject: string | null;
+  enquiry_ref?: string | null;
   valid_until: string | null;
+  tax_inclusive?: boolean;
+  charges?: {
+    doc_discount_pct?: number;
+    doc_discount_fixed?: number;
+    freight?: number;
+    packing?: number;
+    insurance?: number;
+    other_charges?: number;
+  };
+  notes?: string | null;
+  terms?: string | null;
   customer_snapshot: { name?: string };
   lines: QLine[];
-  totals: { subtotal?: number; tax_total?: number; grand_total?: number; amount_in_words?: string };
+  totals: { subtotal?: number; doc_discount?: number; charges?: number; tax_total?: number; grand_total?: number; amount_in_words?: string };
   converted_order_id: number | null;
   version: number;
   created: string;
@@ -131,7 +143,17 @@ export function QuotationsView({
         `/quotations/${active.id}`,
         {
           subject: active.subject,
+          enquiry_ref: active.enquiry_ref ?? null,
           valid_until: active.valid_until,
+          tax_inclusive: Boolean(active.tax_inclusive),
+          doc_discount_pct: active.charges?.doc_discount_pct ?? 0,
+          doc_discount_fixed: active.charges?.doc_discount_fixed ?? 0,
+          freight: active.charges?.freight ?? 0,
+          packing: active.charges?.packing ?? 0,
+          insurance: active.charges?.insurance ?? 0,
+          other_charges: active.charges?.other_charges ?? 0,
+          notes: active.notes ?? null,
+          terms: active.terms ?? null,
           version: active.version,
           lines: active.lines.map((l) => ({
             kind: l.kind || "item",
@@ -191,6 +213,20 @@ export function QuotationsView({
                 type="button"
                 variant="outline"
                 onClick={async () => {
+                  await saveDraft();
+                  const q = await request(`/quotations/${active.id}/status?status=Finalized`, {});
+                  setActive(q);
+                  refresh();
+                }}
+              >
+                <CheckCircle2 size={15} /> Finalize
+              </Button>
+            )}
+            {active.status === "Finalized" && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={async () => {
                   const q = await request(`/quotations/${active.id}/status?status=Accepted`, {});
                   setActive(q);
                   refresh();
@@ -244,6 +280,47 @@ export function QuotationsView({
                   disabled={active.status !== "Draft"}
                   value={(active.valid_until || "").slice(0, 10)}
                   onChange={(e) => setActive({ ...active, valid_until: e.target.value })}
+                />
+              </label>
+            </div>
+            <div className="grid md:grid-cols-3 gap-3">
+              <label>
+                Doc Discount %
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  disabled={active.status !== "Draft"}
+                  value={active.charges?.doc_discount_pct ?? 0}
+                  onChange={(e) =>
+                    setActive({
+                      ...active,
+                      charges: { ...active.charges, doc_discount_pct: +e.target.value || 0 },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Freight (₹)
+                <input
+                  type="number"
+                  min="0"
+                  disabled={active.status !== "Draft"}
+                  value={active.charges?.freight ?? 0}
+                  onChange={(e) =>
+                    setActive({
+                      ...active,
+                      charges: { ...active.charges, freight: +e.target.value || 0 },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Terms &amp; Conditions
+                <input
+                  disabled={active.status !== "Draft"}
+                  value={active.terms || ""}
+                  onChange={(e) => setActive({ ...active, terms: e.target.value })}
                 />
               </label>
             </div>

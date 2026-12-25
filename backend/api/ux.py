@@ -6,7 +6,7 @@ import io
 from collections import Counter
 from typing import Literal
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, HTTPException, Response
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import Field
 from rapidfuzz.fuzz import token_sort_ratio
@@ -168,6 +168,10 @@ def register(app: FastAPI) -> None:
         prod_counts: Counter[str] = Counter()
         cust_counts: Counter[str] = Counter()
         source_counts: Counter[str] = Counter()
+        attention_orders: list[dict] = []
+        exports_total = int(
+            db.scalar(m.scoped(db, m.Export).with_only_columns(func.count(m.Export.id))) or 0
+        )
 
         for o in orders:
             source_counts[o.source_type or "text"] += 1
@@ -178,6 +182,7 @@ def register(app: FastAPI) -> None:
                 verified_value += val
                 if not complete:
                     partial_orders += 1
+            o_issues: list[str] = []
             for line in o.lines:
                 p = line.get("product")
                 if p and p.get("name"):
@@ -185,16 +190,37 @@ def register(app: FastAPI) -> None:
                 if o.status == "Pending":
                     if line.get("quantity") is None:
                         missing_qty += 1
+                        if "Confirm quantity" not in o_issues:
+                            o_issues.append("Confirm quantity")
                     if not line.get("product_id"):
                         unmatched += 1
+                        if "Check product" not in o_issues:
+                            o_issues.append("Check product")
                     if line.get("status") == "Conflicting Specification":
                         conflicts += 1
+                        if "Spec conflict" not in o_issues:
+                            o_issues.append("Spec conflict")
                     if line.get("product_id") and _line_amount(line) is None:
                         incomplete_pricing += 1
+                        if "Missing price" not in o_issues:
+                            o_issues.append("Missing price")
+            if o.status == "Pending" and len(attention_orders) < 8:
+                attention_orders.append(
+                    {
+                        "id": o.id,
+                        "customer": cust_names.get(o.customer_id, "Walk-in") if o.customer_id else "Walk-in",
+                        "source": o.source_type or "text",
+                        "created": o.created,
+                        "issue": o_issues[0] if o_issues else "Ready to approve",
+                        "value": val if complete and val > 0 else None,
+                    }
+                )
 
         return {
             "verified_value": round(verified_value, 2),
             "partial_value_orders": partial_orders,
+            "exports_total": exports_total,
+            "attention_orders": attention_orders,
             "needs_attention": {
                 "missing_qty": missing_qty,
                 "unmatched": unmatched,
@@ -484,3 +510,42 @@ def register(app: FastAPI) -> None:
             media_type="application/pdf",
             headers={"Content-Disposition": f"attachment; filename=Confirmation-OP-{key}.pdf"},
         )
+
+    @app.post("/auth/workspaces")
+    def resolve_workspaces(credentials: m.Credentials):
+        if m.auth == "local":
+            return {
+                "token": "local",
+                "mode": "local",
+                "workspaces": [{"id": 1, "name": "Local workspace", "role": "owner"}],
+            }
+        import httpx
+
+        try:
+            r = httpx.post(
+                m.supabase + "/auth/v1/token?grant_type=password",
+                headers={"apikey": m.os.environ["SUPABASE_PUBLISHABLE_KEY"]},
+                json=credentials.model_dump(),
+                timeout=10,
+            )
+            r.raise_for_status()
+            body = r.json()
+            token = body["access_token"]
+            uid = body["user"]["id"]
+        except (httpx.HTTPError, KeyError, ValueError):
+            raise HTTPException(401, "Invalid email or password") from None
+
+        from sqlalchemy import select
+        from sqlalchemy.orm import Session
+
+        with Session(m.engine) as db:
+            rows = db.execute(
+                select(m.Business.id, m.Business.name, m.Membership.role)
+                .join(m.Membership, m.Membership.business_id == m.Business.id)
+                .where(m.Membership.subject == uid)
+            ).all()
+        return {
+            "token": token,
+            "mode": "supabase",
+            "workspaces": [{"id": bid, "name": name, "role": role} for bid, name, role in rows],
+        }

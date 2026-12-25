@@ -50,7 +50,7 @@ with TestClient(main.app) as client, sync_playwright() as pw:
     page.set_default_timeout(20000)
     page.route("http://127.0.0.1:8000/**", route_api)
     page.on("dialog", lambda dialog: dialog.accept())
-    page.goto("http://127.0.0.1:3000")
+    page.goto("http://127.0.0.1:3000/app")
 
     def click(label):
         page.get_by_role("button", name=label, exact=True).first.click()

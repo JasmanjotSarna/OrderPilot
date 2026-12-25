@@ -36,6 +36,22 @@ def test_pilot_assistant_and_tenant_isolation(tenants):  # noqa: F811
     assert res_ord["facts"]["unmatched"] == 1
     assert any(a["type"] == "clarify" for a in res_ord["actions"])
 
+    # Multi-turn follow-up on pending_orders
+    assert res_pending.get("intent") == "pending_orders"
+    res_follow = c.post(
+        "/pilot/ask",
+        headers=h(),
+        json={"query": "Only Gupta's", "last_intent": res_pending["intent"]},
+    ).json()
+    assert res_follow["facts"]["pending"] == 1
+    assert "Gupta Electricals" in res_follow["answer"]
+
+    # Public Pilot knowledge base (no auth required, zero business data leakage)
+    pub = c.post("/pilot/public", json={"query": "Can I use my existing Excel catalogue?"})
+    assert pub.status_code == 200
+    assert "Excel" in pub.json()["answer"]
+    assert "Gupta" not in pub.json()["answer"]
+
     # Tenant isolation: Business B cannot see Business A's counts, customer, or order
     res_b = c.post("/pilot/ask", headers=b, json={"query": "Gupta ka last order"}).json()
     assert f"OP-{oid:04}" not in res_b["answer"]

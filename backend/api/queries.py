@@ -14,13 +14,36 @@ Sort = Literal["newest", "oldest"]
 IST = timedelta(hours=5, minutes=30)
 
 
-def filtered(db, q, status):
+IssueFilter = Literal["", "unmatched", "missing_qty", "conflicts", "incomplete_pricing"]
+
+
+def filtered(db, q, status, issue: str = ""):
     o, c = m.Order, m.Customer
     stmt = m.scoped(db, o).outerjoin(
         c, and_(o.customer_id == c.id, c.business_id == o.business_id)
     )
     if status:
         stmt = stmt.where(o.status == status)
+    if issue:
+        pg = db.get_bind().dialect.name == "postgresql"
+        expand = (
+            "json_array_elements(orders.lines) AS line(value)"
+            if pg
+            else "json_each(orders.lines) AS line"
+        )
+        if issue == "unmatched":
+            cond = "(line.value->>'product_id') IS NULL" if pg else "json_extract(line.value,'$.product_id') IS NULL"
+        elif issue == "missing_qty":
+            cond = "(line.value->>'quantity') IS NULL" if pg else "json_extract(line.value,'$.quantity') IS NULL"
+        elif issue == "conflicts":
+            cond = "(line.value->>'status') = 'Conflicting Specification'" if pg else "json_extract(line.value,'$.status') = 'Conflicting Specification'"
+        else:  # incomplete_pricing
+            cond = (
+                "(line.value->>'product_id') IS NOT NULL AND (line.value->'product'->>'price') IS NULL"
+                if pg
+                else "json_extract(line.value,'$.product_id') IS NOT NULL AND json_extract(line.value,'$.product.price') IS NULL"
+            )
+        stmt = stmt.where(o.status == "Pending", text(f"EXISTS (SELECT 1 FROM {expand} WHERE {cond})"))
     if q.strip():
         search = q.strip()
         match = search.upper().removeprefix("OP-")
@@ -34,7 +57,7 @@ def filtered(db, q, status):
     return stmt
 
 
-def page(db, q, status, offset, size, sort):
+def page(db, q, status, offset, size, sort, issue: str = ""):
     o, e = m.Order, m.Export
     count = func.json_array_length(o.lines)
     exported = (
@@ -44,7 +67,7 @@ def page(db, q, status, offset, size, sort):
         .correlate(o)
         .scalar_subquery()
     )
-    stmt = filtered(db, q, status).with_only_columns(
+    stmt = filtered(db, q, status, issue).with_only_columns(
         o.id,
         o.created,
         o.status,
@@ -65,14 +88,15 @@ def history(
     db: m.DB,
     q: str = "",
     status: str = "",
+    issue: IssueFilter = "",
     offset: Offset = 0,
     size: Size = 25,
     sort: Sort = "newest",
 ):
-    result = page(db, q, status, offset, size, sort)
+    result = page(db, q, status, offset, size, sort, issue)
     result["counts"] = dict(
         db.execute(
-            filtered(db, q, status)
+            filtered(db, q, status, issue)
             .with_only_columns(m.Order.status, func.count(m.Order.id))
             .group_by(m.Order.status)
         ).all()

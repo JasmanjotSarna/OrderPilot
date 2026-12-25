@@ -23,13 +23,13 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install -r requirements.txt
-      - run: ruff check api migrations browser_flow.py evaluate.py phase4_browser.py smoke.py
-      - run: mypy api browser_flow.py evaluate.py phase4_browser.py smoke.py --ignore-missing-imports
+      - run: ruff check api migrations browser_flow.py evaluate.py evaluate_challenge.py evaluate_phase5.py phase4_browser.py smoke.py
+      - run: mypy api browser_flow.py evaluate.py evaluate_challenge.py evaluate_phase5.py phase4_browser.py smoke.py --ignore-missing-imports
       - run: python -m pytest api -q
       - run: |
           psql -h localhost -U postgres -c 'CREATE ROLE pilot LOGIN'
           psql -h localhost -U postgres -c 'ALTER DATABASE pilot_test OWNER TO pilot'
-      - run: python -m pytest api/test_tenants.py api/test_phase4.py -q
+      - run: python -m pytest api/test_tenants.py api/test_phase4.py api/test_phase4_5.py api/test_phase5.py api/test_phase6.py api/test_ux.py api/test_pilot.py api/test_sales_workspace.py -q
         env:
           TEST_POSTGRES_URL: postgresql+psycopg://pilot@localhost:5432/pilot_test
       - run: docker build -t pilot-api .

@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
-import { ArrowRight, Compass, Send, X } from "lucide-react";
+import { ArrowRight, Send, X } from "lucide-react";
+import { PilotAvatar, type PilotState } from "./brand";
 import { Button } from "./ui/button";
 
 export type PilotAction = {
@@ -39,6 +40,8 @@ export function PilotPanel({
 }) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pilotState, setPilotState] = useState<PilotState>("idle");
+  const [lastIntent, setLastIntent] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
 
   if (!open) return null;
@@ -49,17 +52,22 @@ export function PilotPanel({
     setInput("");
     setMessages((m) => [...m, { role: "user", text: trimmed }]);
     setBusy(true);
+    setPilotState("processing");
     try {
       const res = await request("/pilot/ask", {
         query: trimmed,
         page,
         order_id: orderId || null,
+        last_intent: lastIntent,
       });
+      setLastIntent(res.intent || null);
+      setPilotState(res.walkthrough ? "guiding" : "presenting");
       setMessages((m) => [
         ...m,
         { role: "pilot", text: res.answer, actions: res.actions || [] },
       ]);
     } catch (e) {
+      setPilotState("error");
       setMessages((m) => [
         ...m,
         { role: "pilot", text: (e as Error).message || "Could not reach Pilot right now." },
@@ -83,8 +91,8 @@ export function PilotPanel({
     >
       <div className="grid gap-3 overflow-y-auto">
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-          <div className="flex items-center gap-2">
-            <Compass size={18} className="text-blue-600" />
+          <div className="flex items-center gap-2.5">
+            <PilotAvatar state={input.trim() ? "listening" : pilotState} size={28} />
             <div>
               <div className="font-semibold text-sm">Pilot</div>
               <div className="text-xs text-slate-500">

@@ -89,7 +89,35 @@ def test_sales_workspace_end_to_end_and_security(tenants):  # noqa: F811
     margin = c.get(f"/quotations/{q_enq['id']}/margin", headers=h()).json()
     assert "cost_coverage" in margin
 
-    # 5. Revisions & Immutable Snapshots
+    # 5. Revisions & Immutable Snapshots + Partial Update Preservation
+    q_full = c.post(
+        "/quotations",
+        headers=h(),
+        json={
+            "customer_name": "Gupta Traders",
+            "subject": "Full Quote",
+            "tax_inclusive": False,
+            "doc_discount_pct": 10,
+            "freight": 500,
+            "notes": "Keep this note",
+            "terms": "Keep these terms",
+            "lines": [{"kind": "item", "product_id": p1, "name": "Havells 1.5 sqmm Red Wire", "quantity": 2, "unit": "coil", "unit_price": 1500, "tax_rate": 18}],
+        },
+    ).json()
+    # Partial draft save omitting freight/discount/notes/terms must preserve them
+    q_saved = c.put(
+        f"/quotations/{q_full['id']}",
+        headers=h(),
+        json={
+            "version": q_full["version"],
+            "lines": [{"kind": "item", "product_id": p1, "name": "Havells 1.5 sqmm Red Wire", "quantity": 3, "unit": "coil", "unit_price": 1500, "tax_rate": 18}],
+        },
+    ).json()
+    assert q_saved["charges"]["freight"] == 500
+    assert q_saved["charges"]["doc_discount_pct"] == 10
+    assert q_saved["notes"] == "Keep this note"
+    assert q_saved["terms"] == "Keep these terms"
+
     rev = c.post(f"/quotations/{q_enq['id']}/revise", headers=h()).json()
     assert rev["number"].endswith("-R1") and rev["parent_quotation_id"] == q_enq["id"]
 
@@ -105,10 +133,15 @@ def test_sales_workspace_end_to_end_and_security(tenants):  # noqa: F811
         assert len(reader.pages) >= 1
     assert c.post(f"/quotations/{q_enq['id']}/pdf", headers=b).status_code == 404
 
-    # 7. Finalize, Accept, Convert to Sales Order (and prevent duplicate conversion)
+    # 7. Enforced transitions: Draft -> Accepted must fail (409); Draft -> Finalized -> Accepted -> Converted
+    assert c.post(f"/quotations/{q_enq['id']}/status?status=Accepted", headers=h()).status_code == 409
+    assert c.post(f"/quotations/{q_enq['id']}/status?status=Finalized", headers=h()).status_code == 200
     assert c.post(f"/quotations/{q_enq['id']}/status?status=Accepted", headers=h()).status_code == 200
     conv = c.post(f"/quotations/{q_enq['id']}/convert", headers=h()).json()
     assert conv["status"] == "Converted to Order" and conv["order_id"] >= 1
+    converted_order = c.get(f"/orders/{conv['order_id']}", headers=h()).json()
+    assert converted_order["lines"][0]["unit_price"] == 1500.0
+    assert converted_order["lines"][0]["quotation_number"] == q_enq["number"]
     assert c.post(f"/quotations/{q_enq['id']}/convert", headers=h()).status_code == 409
 
     # 8. Price Lists & Booklet Studio (5 templates + price-free)

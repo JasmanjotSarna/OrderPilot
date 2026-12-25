@@ -19,10 +19,94 @@ class PilotQuery(m.Input):
     order_id: int | None = Field(default=None, ge=1)
     customer_id: int | None = Field(default=None, ge=1)
     language: Literal["english", "hinglish", "hindi"] = "english"
+    last_intent: str | None = Field(default=None, max_length=40)
+
+
+class PublicPilotQuery(m.Input):
+    query: str = Field(min_length=1, max_length=400)
+
+
+def _answer_public_pilot(query: str) -> dict[str, Any]:
+    q = " ".join(query.casefold().split())
+    if any(w in q for w in ("excel", "csv", "catalogue", "catalog", "import")):
+        return {
+            "answer": (
+                "Yes. You can import your existing Excel (.xlsx) or CSV product catalogue with worksheet selection, "
+                "column mapping, duplicate SKU checks, and Catalogue Health alerts."
+            ),
+            "actions": [{"label": "Try Interactive Demo", "href": "/demo"}],
+            "mode": "public_knowledge_base",
+        }
+    if any(w in q for w in ("hindi", "hinglish", "language", "devanagari")):
+        return {
+            "answer": (
+                "OrderPilot understands informal Hindi and Hinglish order messages—including trade units like coil, "
+                "bundle, dabbe, peti, and Devanagari digits—and generates customer clarifications in Hindi, Hinglish, or English."
+            ),
+            "actions": [{"label": "Watch Order Flow", "href": "/#story"}],
+            "mode": "public_knowledge_base",
+        }
+    if any(w in q for w in ("quotation", "quote", "margin", "pdf", "booklet")):
+        return {
+            "answer": (
+                "Yes. OrderPilot generates smart quotations from enquiries with 4 PDF templates, customer-specific price history, "
+                "owner-only profit margins, and 5 branded Product Booklet PDF templates."
+            ),
+            "actions": [{"label": "Open Local Demo", "href": "/app"}],
+            "mode": "public_knowledge_base",
+        }
+    if any(w in q for w in ("price", "cost", "plan", "pricing", "free", "trial")):
+        return {
+            "answer": (
+                "Proposed plans start with a limited Free Trial (₹0), Starter (₹999/mo), Growth (₹2,499/mo), "
+                "and Professional (₹4,999/mo). Billing is not active during the local pilot phase."
+            ),
+            "actions": [{"label": "View Pricing", "href": "/pricing"}],
+            "mode": "public_knowledge_base",
+        }
+    if any(w in q for w in ("tally", "erp", "export")):
+        return {
+            "answer": (
+                "Approved orders export to standard Excel, TallyPrime-formatted Excel, Tally XML vouchers, "
+                "and downloadable Order Confirmation PDFs. Live TallyPrime desktop import is still pending external verification."
+            ),
+            "actions": [{"label": "Open Local Demo", "href": "/app"}],
+            "mode": "public_knowledge_base",
+        }
+    if any(w in q for w in ("electrical", "wholesaler", "distributor", "who")):
+        return {
+            "answer": (
+                "OrderPilot is purpose-built for Indian electrical wholesalers and distributors—protecting wire gauges (1.5 vs 2.5 sqmm), "
+                "ampere ratings (6A vs 16A vs 32A), poles (SP vs DP), and customer-specific nicknames."
+            ),
+            "actions": [{"label": "Get Started", "href": "/signup"}],
+            "mode": "public_knowledge_base",
+        }
+    return {
+        "answer": (
+            "OrderPilot converts customer WhatsApp messages, handwritten slips, PDFs, and Excel sheets into verified sales orders, "
+            "quotations, and product booklets—with mandatory human approval before finalizing."
+        ),
+        "actions": [
+            {"label": "Try Interactive Demo", "href": "/demo"},
+            {"label": "View Pricing", "href": "/pricing"},
+        ],
+        "mode": "public_knowledge_base",
+    }
 
 
 def _walkthrough_for(topic: str) -> dict[str, Any] | None:
     t = topic.lower()
+    if "quotation" in t or "quote" in t:
+        return {
+            "id": "create_quotation",
+            "title": "Create a customer quotation",
+            "steps": [
+                {"page": 9, "text": "Open Quotations and select a customer or paste their enquiry."},
+                {"page": 9, "text": "Confirm matched products, rates, and applicable discounts."},
+                {"page": 9, "text": "Preview the PDF template, finalize, and convert to an order when accepted."},
+            ],
+        }
     if "import" in t or "catalogue" in t or "catalog" in t or "product" in t:
         return {
             "id": "import_catalogue",
@@ -148,6 +232,26 @@ def _answer_pilot(db: m.DB, req: PilotQuery) -> dict[str, Any]:
         None,
     )
     if matched_cust:
+        if req.last_intent == "pending_orders" or "pending" in q:
+            cust_pending = list(
+                db.scalars(
+                    m.scoped(db, m.Order)
+                    .where(m.Order.customer_id == matched_cust.id, m.Order.status == "Pending")
+                    .order_by(m.Order.id.desc())
+                    .limit(10)
+                )
+            )
+            if cust_pending:
+                actions.append(
+                    {"label": f"Open OP-{cust_pending[0].id:04}", "type": "open_order", "order_id": cust_pending[0].id}
+                )
+            return {
+                "answer": f"{matched_cust.name} has {len(cust_pending)} pending order(s) waiting for review.",
+                "facts": {"customer": matched_cust.name, "pending": len(cust_pending)},
+                "actions": actions,
+                "intent": "pending_orders",
+                "mode": "deterministic",
+            }
         last_o = db.scalar(
             m.scoped(db, m.Order)
             .where(m.Order.customer_id == matched_cust.id)
@@ -185,6 +289,7 @@ def _answer_pilot(db: m.DB, req: PilotQuery) -> dict[str, Any]:
             "answer": f"You have {pending_count} orders waiting for review and {today_count} orders received today. {dash['unmatched']} items need product verification.",
             "facts": facts,
             "actions": actions,
+            "intent": "pending_orders",
             "mode": "deterministic",
         }
 
@@ -203,6 +308,10 @@ def _answer_pilot(db: m.DB, req: PilotQuery) -> dict[str, Any]:
 
 
 def register(app: FastAPI) -> None:
+    @app.post("/pilot/public")
+    def pilot_public(data: PublicPilotQuery):
+        return _answer_public_pilot(data.query)
+
     @app.post("/pilot/ask")
     def pilot_ask(data: PilotQuery, db: m.DB):
         return _answer_pilot(db, data)

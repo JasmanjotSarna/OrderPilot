@@ -201,9 +201,12 @@ def calculate_margin(
     lines: list[dict[str, Any]],
     purchase_costs: dict[int, float | None],
     target_margin_pct: float = 15.0,
+    doc_discount_pct: Any = 0,
+    doc_discount_fixed: Any = 0,
 ) -> dict[str, Any]:
     """Private owner/manager-only profitability calculator. Never expose in customer PDFs."""
     net_selling = Decimal(0)
+    total_selling_all = Decimal(0)
     total_cost = Decimal(0)
     priced_items = 0
     cost_known_items = 0
@@ -217,11 +220,23 @@ def calculate_margin(
         if sub is None or qty is None:
             continue
         priced_items += 1
+        sub_dec = _to_dec(sub)
+        total_selling_all += sub_dec
         cost = purchase_costs.get(pid) if pid is not None else None
         if cost is not None:
             cost_known_items += 1
-            net_selling += _to_dec(sub)
+            net_selling += sub_dec
             total_cost += d2(_to_dec(qty) * _to_dec(cost))
+
+    d_pct = _to_dec(doc_discount_pct)
+    d_fix = _to_dec(doc_discount_fixed)
+    if total_selling_all > 0 and (d_pct > 0 or d_fix > 0):
+        doc_disc = min(
+            total_selling_all,
+            d2(total_selling_all * d_pct / HUNDRED) + d2(d_fix),
+        )
+        ratio = (total_selling_all - doc_disc) / total_selling_all
+        net_selling = d2(net_selling * ratio)
 
     gross_profit = d2(net_selling - total_cost)
     margin_pct = (
