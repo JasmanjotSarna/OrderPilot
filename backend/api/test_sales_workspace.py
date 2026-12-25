@@ -161,3 +161,43 @@ def test_sales_workspace_end_to_end_and_security(tenants):  # noqa: F811
         assert bpdf.status_code == 200
         assert len(PdfReader(BytesIO(bpdf.content)).pages) >= 1
         assert c.post(f"/booklets/{bk['id']}/pdf", headers=b).status_code == 404
+
+    # 9. Balanced 50-product pagination & internal workspace name sanitization
+    from api.pdf_studio import _paginate_balanced, _safe_biz_name, render_booklet_pdf
+
+    assert [len(chunk) for chunk in _paginate_balanced(list(range(50)), 20)] == [17, 17, 16]
+    assert _safe_biz_name({"name": "Local workspace"}) == "OrderPilot Sample Business"
+    assert _safe_biz_name({"legal_name": "Sarna Electricals Pvt Ltd"}) == "Sarna Electricals Pvt Ltd"
+    prods_50 = [{"sku": f"SKU-{i:03}", "name": f"Product {i}", "brand": "Havells", "unit": "pcs", "price": 100 + i} for i in range(50)]
+    pdf_50 = render_booklet_pdf({"title": "50 Item Catalogue", "template": "wholesale", "show_prices": True}, prods_50, {"name": "Local workspace"})
+    reader_50 = PdfReader(BytesIO(pdf_50))
+    assert len(reader_50.pages) == 4  # 1 cover + 3 balanced pages (17, 17, 16)
+    # Searchable vector text verification
+    assert "OrderPilot Sample Business" in reader_50.pages[0].extract_text()
+    assert "SKU-000" in reader_50.pages[1].extract_text()
+
+    # 10. P10: ALL_PRODUCTS count accuracy, >500 no silent truncation, and FINALISED immutable snapshot
+    bk_all = c.post(
+        "/booklets",
+        headers=h(),
+        json={"title": "All Catalogue", "template": "modern_corporate", "show_prices": True, "selection_mode": "ALL_PRODUCTS", "product_ids": []},
+    ).json()
+    assert bk_all["product_count"] >= 2
+    listed = c.get("/booklets", headers=h()).json()
+    match_bk = next(x for x in listed if x["id"] == bk_all["id"])
+    assert match_bk["product_count"] >= 2
+
+    # Finalise booklet, then mutate product price & business name; finalised PDF must preserve original snapshot
+    assert c.post(f"/booklets/{bk_all['id']}/finalise", headers=h()).status_code == 200
+    c.put("/business-profile", headers=h(), json=prof_body | {"legal_name": "Mutated Name Corp"})
+    snap_pdf = c.post(f"/booklets/{bk_all['id']}/pdf", headers=h())
+    assert snap_pdf.status_code == 200
+    snap_text = PdfReader(BytesIO(snap_pdf.content)).pages[0].extract_text()
+    assert "NEW LEGAL NAME LTD" in snap_text.upper()
+    assert "MUTATED NAME CORP" not in snap_text.upper()
+
+    # 501 products must not silently truncate at 500
+    prods_501 = [{"sku": f"BIG-{i:04}", "name": f"Bulk Item {i}", "brand": "Polycab", "unit": "pcs", "price": 100} for i in range(501)]
+    pdf_501 = render_booklet_pdf({"title": "501 Item Catalogue", "template": "compact_price", "show_prices": True}, prods_501, {"legal_name": "Sarna Electricals Pvt Ltd"})
+    all_501_text = "\n".join(pg.extract_text() for pg in PdfReader(BytesIO(pdf_501)).pages)
+    assert "BIG-0500" in all_501_text

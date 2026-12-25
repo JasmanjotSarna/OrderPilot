@@ -1,49 +1,50 @@
-"""Professional multi-page A4 PDF generator for 4 Quotation templates and 5 Product Booklet templates."""
+"""Searchable, selectable-text A4 vector PDF generator for Quotations and Product Booklets."""
 
 from __future__ import annotations
 
-import io
-from pathlib import Path
+import zlib
+from decimal import Decimal
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
-
-A4_W, A4_H = 1240, 1754  # A4 @ 150 DPI
-MARGIN = 64
-
-_FONT_CANDIDATES = [
-    "C:/Windows/Fonts/segoeui.ttf",
-    "C:/Windows/Fonts/Nirmala.ttf",
-    "C:/Windows/Fonts/arial.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-]
-_BOLD_CANDIDATES = [
-    "C:/Windows/Fonts/segoeuib.ttf",
-    "C:/Windows/Fonts/NirmalaB.ttf",
-    "C:/Windows/Fonts/arialbd.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-]
+# A4 in PDF points (72 pt/in)
+PT_W, PT_H = 595.28, 841.89
+MARGIN_PT = 36.0
 
 
-def _font(size: int, bold: bool = False) -> ImageFont.ImageFont | ImageFont.FreeTypeFont:
-    for path in (_BOLD_CANDIDATES if bold else _FONT_CANDIDATES):
-        if Path(path).is_file():
-            try:
-                return ImageFont.truetype(path, size=size)
-            except OSError:
-                continue
-    return ImageFont.load_default(size=size)
+def _hex_rgb(hx: str) -> tuple[float, float, float]:
+    s = hx.strip().lstrip("#")
+    if len(s) != 6:
+        return (0.14, 0.36, 1.0)
+    try:
+        return (int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0)
+    except ValueError:
+        return (0.14, 0.36, 1.0)
+
+
+def _pdf_text_safe(text: Any) -> str:
+    """Convert text to WinAnsi-safe ASCII/Latin-1 for standard Helvetica PDF streams."""
+    s = str(text or "").replace("₹", "Rs. ").replace("—", "-").replace("–", "-").replace("…", "...")
+    out = []
+    for ch in s:
+        if 32 <= ord(ch) <= 126 or 160 <= ord(ch) <= 255:
+            if ch in ("\\", "(", ")"):
+                out.append("\\" + ch)
+            else:
+                out.append(ch)
+        else:
+            out.append("?")
+    return "".join(out)
 
 
 def _inr(val: Any) -> str:
     if val is None:
-        return "—"
-    num = float(val)
-    return f"₹{num:,.2f}"
+        return "-"
+    d = Decimal(str(val))
+    return f"Rs. {d:,.2f}"
 
 
 def _wrap(text: str, max_chars: int) -> list[str]:
-    words = text.split()
+    words = str(text or "").split()
     lines: list[str] = []
     cur = ""
     for w in words:
@@ -58,28 +59,107 @@ def _wrap(text: str, max_chars: int) -> list[str]:
     return lines or [""]
 
 
-def _to_pdf_bytes(pages: list[Image.Image]) -> bytes:
-    out = io.BytesIO()
-    rgb_pages = [p.convert("RGB") for p in pages]
-    rgb_pages[0].save(
-        out,
-        format="PDF",
-        save_all=True,
-        append_images=rgb_pages[1:],
-        resolution=150.0,
+def _safe_biz_name(biz: dict[str, Any]) -> str:
+    raw = str(biz.get("legal_name") or biz.get("display_name") or biz.get("name") or "").strip()
+    if not raw or any(bad in raw.lower() for bad in ("local workspace", "demo workspace", "workspace id", "test user")):
+        return "OrderPilot Sample Business"
+    return raw[:52]
+
+
+def _paginate_balanced(items: list[Any], max_per_page: int) -> list[list[Any]]:
+    if not items:
+        return [[]]
+    n_pages = max(1, (len(items) + max_per_page - 1) // max_per_page)
+    base, rem = divmod(len(items), n_pages)
+    chunks: list[list[Any]] = []
+    idx = 0
+    for p_idx in range(n_pages):
+        take = base + (1 if p_idx < rem else 0)
+        chunks.append(items[idx : idx + take])
+        idx += take
+    return chunks
+
+
+class _VectorPage:
+    def __init__(self) -> None:
+        self.cmds: list[str] = []
+
+    def rect(self, x: float, y_top: float, w: float, h: float, fill: str | None = None, stroke: str | None = None, lw: float = 0.75) -> None:
+        y = PT_H - y_top - h
+        parts: list[str] = []
+        if fill:
+            r, g, b = _hex_rgb(fill)
+            parts.append(f"{r:.3f} {g:.3f} {b:.3f} rg")
+        if stroke:
+            r, g, b = _hex_rgb(stroke)
+            parts.append(f"{lw:.2f} w {r:.3f} {g:.3f} {b:.3f} RG")
+        op = "B" if (fill and stroke) else ("f" if fill else "S")
+        parts.append(f"{x:.2f} {y:.2f} {w:.2f} {h:.2f} re {op}")
+        self.cmds.append(" ".join(parts))
+
+    def line(self, x1: float, y1_top: float, x2: float, y2_top: float, color: str = "#E2E6EC", lw: float = 0.75) -> None:
+        r, g, b = _hex_rgb(color)
+        y1 = PT_H - y1_top
+        y2 = PT_H - y2_top
+        self.cmds.append(f"{lw:.2f} w {r:.3f} {g:.3f} {b:.3f} RG {x1:.2f} {y1:.2f} m {x2:.2f} {y2:.2f} l S")
+
+    def text(self, x: float, y_top: float, txt: str, size: float = 10.0, bold: bool = False, color: str = "#101828") -> None:
+        r, g, b = _hex_rgb(color)
+        y = PT_H - y_top
+        font_id = "F2" if bold else "F1"
+        safe = _pdf_text_safe(txt)
+        self.cmds.append(f"BT /{font_id} {size:.1f} Tf {r:.3f} {g:.3f} {b:.3f} rg 1 0 0 1 {x:.2f} {y:.2f} Tm ({safe}) Tj ET")
+
+
+def _build_pdf(pages: list[_VectorPage]) -> bytes:
+    """Assemble a valid multi-page searchable PDF 1.4 document with Flate-compressed streams."""
+    objs: list[bytes] = []
+
+    def add_obj(body: bytes) -> int:
+        objs.append(body)
+        return len(objs)
+
+    f1_id = add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    f2_id = add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+    pages_id = add_obj(b"")  # placeholder
+    page_ids: list[int] = []
+
+    for vp in pages:
+        raw_stream = "\n".join(vp.cmds).encode("latin-1", errors="replace")
+        comp = zlib.compress(raw_stream)
+        stream_obj = (
+            f"<< /Length {len(comp)} /Filter /FlateDecode >>\nstream\n".encode("ascii")
+            + comp
+            + b"\nendstream"
+        )
+        content_id = add_obj(stream_obj)
+        page_dict = (
+            f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {PT_W:.2f} {PT_H:.2f}] "
+            f"/Resources << /Font << /F1 {f1_id} 0 R /F2 {f2_id} 0 R >> >> "
+            f"/Contents {content_id} 0 R >>"
+        ).encode("ascii")
+        page_ids.append(add_obj(page_dict))
+
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    objs[pages_id - 1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode("ascii")
+    catalog_id = add_obj(f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode("ascii"))
+
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets: list[int] = []
+    for idx, body in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode("ascii"))
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(
+        f"trailer\n<< /Size {len(objs) + 1} /Root {catalog_id} 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
     )
-    return out.getvalue()
-
-
-def _theme_for_quotation(template: str, brand_hex: str) -> dict[str, str]:
-    if template == "modern":
-        return {"accent": brand_hex or "#2563EB", "header_bg": "#F8FAFC", "header_fg": "#0F172A", "row_alt": "#F8FAFC"}
-    if template == "compact_trade":
-        return {"accent": "#0F172A", "header_bg": "#0F172A", "header_fg": "#FFFFFF", "row_alt": "#F1F5F9"}
-    if template == "showcase":
-        return {"accent": brand_hex or "#1D4ED8", "header_bg": "#1E293B", "header_fg": "#FFFFFF", "row_alt": "#F8FAFC"}
-    # executive
-    return {"accent": "#0F172A", "header_bg": "#0F172A", "header_fg": "#FFFFFF", "row_alt": "#F8FAFC"}
+    return bytes(out)
 
 
 def render_quotation_pdf(
@@ -87,148 +167,110 @@ def render_quotation_pdf(
     template: str = "executive",
 ) -> bytes:
     """
-    Render a multi-page A4 Quotation PDF.
+    Render a searchable, selectable-text A4 Quotation PDF.
     Strictly excludes purchase costs, margins, and internal notes.
     """
     biz = quotation.get("business_snapshot") or {}
     cust = quotation.get("customer_snapshot") or {}
     totals = quotation.get("totals") or {}
     lines = quotation.get("lines") or []
-    brand_color = (biz.get("branding") or {}).get("primary_color") or "#2563EB"
-    theme = _theme_for_quotation(template, brand_color)
+    biz_name = _safe_biz_name(biz)
+    brand_color = (biz.get("branding") or {}).get("primary_color") or "#245BFF"
+    header_bg = "#F8FAFC" if template == "modern" else "#0F172A"
+    header_fg = "#0F172A" if template == "modern" else "#FFFFFF"
+    row_h = 20.0 if template == "compact_trade" else 25.0
 
-    f_title = _font(32, bold=True)
-    f_h2 = _font(22, bold=True)
-    f_b = _font(17, bold=True)
-    f_r = _font(17, bold=False)
-    f_sm = _font(14, bold=False)
+    pages: list[_VectorPage] = []
 
-    compact = template == "compact_trade"
-    row_h = 34 if compact else 44
-
-    pages: list[Image.Image] = []
-
-    def new_page(is_first: bool) -> tuple[Image.Image, ImageDraw.ImageDraw, int]:
-        img = Image.new("RGB", (A4_W, A4_H), "#FFFFFF")
-        d = ImageDraw.Draw(img)
-        if is_first:
-            d.rectangle([0, 0, A4_W, 138], fill=theme["header_bg"])
-            d.rectangle([0, 138, A4_W, 143], fill=theme["accent"])
-            biz_name = str(biz.get("legal_name") or biz.get("name") or "OrderPilot Business")[:48]
-            d.text((MARGIN, 30), biz_name, fill=theme["header_fg"], font=f_title)
+    def start_page(first: bool) -> tuple[_VectorPage, float]:
+        vp = _VectorPage()
+        if first:
+            vp.rect(0, 0, PT_W, 74, fill=header_bg)
+            vp.rect(0, 74, PT_W, 3, fill=brand_color)
+            vp.text(MARGIN_PT, 34, biz_name, size=17, bold=True, color=header_fg)
             sub_parts = [x for x in (biz.get("phone"), biz.get("email"), f"GSTIN: {biz['gstin']}" if biz.get("gstin") else None) if x]
             if sub_parts:
-                d.text((MARGIN, 78), " · ".join(sub_parts)[:85], fill=theme["header_fg"], font=f_sm)
-            d.text((A4_W - 350, 32), "QUOTATION", fill=theme["header_fg"], font=f_title)
-            d.text((A4_W - 350, 78), f"No: {quotation.get('number', 'QT')}", fill=theme["header_fg"], font=f_b)
-            d.text((A4_W - 350, 102), f"Date: {str(quotation.get('created', ''))[:10]}", fill=theme["header_fg"], font=f_sm)
-            y = 166
-            d.text((MARGIN, y), f"To: {cust.get('name') or 'Valued Customer'}", fill="#111827", font=f_h2)
-            if quotation.get("valid_until"):
-                d.text((A4_W - 350, y + 4), f"Valid Until: {quotation['valid_until'][:10]}", fill="#475569", font=f_sm)
-            y += 32
-            addr = (cust.get("address") or "").strip()
-            if addr:
-                d.text((MARGIN, y), addr[:90], fill="#475569", font=f_sm)
-                y += 24
-            if quotation.get("subject"):
-                d.text((MARGIN, y), f"Subject: {quotation['subject'][:85]}", fill="#334155", font=f_b)
-                y += 28
-            return img, d, y + 10
+                vp.text(MARGIN_PT, 54, " | ".join(sub_parts)[:85], size=8.5, color=header_fg)
+            vp.text(PT_W - 150, 34, "QUOTATION", size=14, bold=True, color=header_fg)
+            vp.text(PT_W - 150, 52, str(quotation.get("number") or ""), size=10, bold=True, color=header_fg)
+
+            vp.rect(MARGIN_PT, 92, PT_W - 2 * MARGIN_PT, 64, fill="#F8FAFC", stroke="#E2E6EC")
+            vp.text(MARGIN_PT + 12, 110, "To: " + str(cust.get("name") or "Customer"), size=10.5, bold=True)
+            if cust.get("address"):
+                vp.text(MARGIN_PT + 12, 126, str(cust["address"])[:65], size=8.5, color="#526071")
+            vp.text(PT_W - 185, 110, f"Date: {str(quotation.get('created') or '')[:10]}", size=9)
+            vp.text(PT_W - 185, 126, f"Valid until: {str(quotation.get('valid_until') or '-')[:10]}", size=9)
+            y = 172.0
         else:
-            d.rectangle([0, 0, A4_W, 64], fill="#F8FAFC")
-            d.line([0, 64, A4_W, 64], fill="#CBD5E1", width=2)
-            d.text((MARGIN, 20), f"Quotation {quotation.get('number', '')} (Continued)", fill="#334155", font=f_b)
-            return img, d, 84
+            vp.text(MARGIN_PT, 32, f"{biz_name} - Quotation {quotation.get('number') or ''}", size=10, bold=True)
+            vp.line(MARGIN_PT, 42, PT_W - MARGIN_PT, 42, color=brand_color, lw=1.2)
+            y = 58.0
 
-    def draw_table_header(d: ImageDraw.ImageDraw, y: int) -> int:
-        d.rectangle([MARGIN, y, A4_W - MARGIN, y + 38], fill="#F1F5F9", outline="#CBD5E1")
-        d.text((MARGIN + 10, y + 9), "#", fill="#334155", font=f_sm)
-        d.text((MARGIN + 52, y + 9), "Product / Description", fill="#334155", font=f_sm)
-        d.text((650, y + 9), "Qty", fill="#334155", font=f_sm)
-        d.text((740, y + 9), "Unit", fill="#334155", font=f_sm)
-        d.text((840, y + 9), "Rate", fill="#334155", font=f_sm)
-        d.text((970, y + 9), "Tax%", fill="#334155", font=f_sm)
-        d.text((1055, y + 9), "Amount", fill="#334155", font=f_sm)
-        return y + 42
+        vp.rect(MARGIN_PT, y, PT_W - 2 * MARGIN_PT, 22, fill="#0F172A")
+        vp.text(MARGIN_PT + 8, y + 14, "#", size=8.5, bold=True, color="#FFFFFF")
+        vp.text(MARGIN_PT + 32, y + 14, "Description", size=8.5, bold=True, color="#FFFFFF")
+        vp.text(320, y + 14, "Qty", size=8.5, bold=True, color="#FFFFFF")
+        vp.text(370, y + 14, "Rate", size=8.5, bold=True, color="#FFFFFF")
+        vp.text(445, y + 14, "GST", size=8.5, bold=True, color="#FFFFFF")
+        vp.text(490, y + 14, "Amount", size=8.5, bold=True, color="#FFFFFF")
+        return vp, y + 24.0
 
-    img, d, y = new_page(True)
-    y = draw_table_header(d, y)
-    serial = 0
-
-    for idx, row in enumerate(lines):
-        if y > A4_H - 220:
-            pages.append(img)
-            img, d, y = new_page(False)
-            y = draw_table_header(d, y)
-
-        if row.get("kind") == "heading":
-            d.rectangle([MARGIN, y, A4_W - MARGIN, y + 32], fill="#EFF6FF")
-            d.text((MARGIN + 10, y + 6), str(row.get("name") or "")[:80], fill="#1E40AF", font=f_b)
-            y += 36
-            continue
-
-        serial += 1
-        if idx % 2 == 1:
-            d.rectangle([MARGIN, y, A4_W - MARGIN, y + row_h], fill=theme["row_alt"])
-        name = str(row.get("name") or "Item")[:48]
-        if row.get("brand") and template == "showcase":
-            name = f"[{row['brand']}] {name}"[:48]
-        if row.get("optional"):
-            name = f"(Optional) {name}"[:48]
-
-        d.text((MARGIN + 10, y + 8), str(serial), fill="#64748B", font=f_sm)
-        d.text((MARGIN + 52, y + 8), name, fill="#111827", font=f_r)
-        d.text((650, y + 8), str(row.get("quantity") if row.get("quantity") is not None else "—"), fill="#111827", font=f_r)
-        d.text((740, y + 8), str(row.get("unit") or "—")[:8], fill="#475569", font=f_sm)
-        d.text((840, y + 8), _inr(row.get("unit_price")), fill="#111827", font=f_sm)
-        d.text((970, y + 8), f"{row.get('tax_rate', 0)}%", fill="#475569", font=f_sm)
-        d.text((1055, y + 8), _inr(row.get("line_total")), fill="#111827", font=f_b)
+    vp, y = start_page(True)
+    for idx, row in enumerate(lines, start=1):
+        if y > PT_H - 135:
+            pages.append(vp)
+            vp, y = start_page(False)
+        if idx % 2 == 0:
+            vp.rect(MARGIN_PT, y, PT_W - 2 * MARGIN_PT, row_h, fill="#F8FAFC")
+        vp.text(MARGIN_PT + 8, y + 15, str(idx), size=8.5, color="#526071")
+        vp.text(MARGIN_PT + 32, y + 15, str(row.get("name") or "")[:44], size=9, bold=True)
+        vp.text(320, y + 15, f"{row.get('quantity') or 0} {row.get('unit') or ''}".strip()[:12], size=8.5)
+        vp.text(370, y + 15, _inr(row.get("unit_price")), size=8.5)
+        vp.text(445, y + 15, f"{row.get('tax_rate', 0)}%", size=8.5, color="#526071")
+        vp.text(490, y + 15, _inr(row.get("line_total")), size=9, bold=True)
         y += row_h
-        d.line([MARGIN, y, A4_W - MARGIN, y], fill="#E2E8F0")
+        vp.line(MARGIN_PT, y, PT_W - MARGIN_PT, y, color="#E2E6EC")
 
-    # Totals block
-    if y > A4_H - 280:
-        pages.append(img)
-        img, d, y = new_page(False)
-    y += 18
-    d.rectangle([700, y, A4_W - MARGIN, y + 170], fill="#F8FAFC", outline="#CBD5E1")
-    ty = y + 14
+    if y > PT_H - 150:
+        pages.append(vp)
+        vp, y = start_page(False)
+    y += 12
+    vp.rect(340, y, PT_W - MARGIN_PT - 340, 96, fill="#F8FAFC", stroke="#CBD5E1")
+    ty = y + 16
     for lbl, val in [
         ("Subtotal", _inr(totals.get("subtotal"))),
         ("Discounts", _inr((totals.get("line_discounts") or 0) + (totals.get("doc_discount") or 0))),
         ("Charges", _inr(totals.get("charges"))),
         ("Tax (GST)", _inr(totals.get("tax_total"))),
     ]:
-        d.text((720, ty), lbl, fill="#475569", font=f_sm)
-        d.text((1040, ty), val, fill="#111827", font=f_sm)
-        ty += 26
-    d.line([720, ty + 2, A4_W - MARGIN - 20, ty + 2], fill="#94A3B8")
-    d.text((720, ty + 10), "Grand Total", fill="#0F172A", font=f_h2)
-    d.text((1015, ty + 10), _inr(totals.get("grand_total")), fill="#0F172A", font=f_h2)
+        vp.text(352, ty, lbl, size=8.5, color="#526071")
+        vp.text(480, ty, val, size=8.5)
+        ty += 15
+    vp.line(352, ty, PT_W - MARGIN_PT - 12, ty, color="#94A3B8")
+    vp.text(352, ty + 14, "Grand Total", size=10.5, bold=True)
+    vp.text(475, ty + 14, _inr(totals.get("grand_total")), size=10.5, bold=True)
 
-    # Amount in words & Terms
     words = str(totals.get("amount_in_words") or "")
-    for wline in _wrap(words, 52):
-        d.text((MARGIN, y + 14), wline, fill="#111827", font=f_b)
-        y += 22
+    wy = y + 16
+    for wline in _wrap(words, 48)[:2]:
+        vp.text(MARGIN_PT, wy, wline, size=9, bold=True)
+        wy += 14
     if quotation.get("terms"):
-        y += 12
-        d.text((MARGIN, y), "Terms & Conditions:", fill="#334155", font=f_b)
-        y += 22
-        for tline in _wrap(str(quotation["terms"]), 60)[:4]:
-            d.text((MARGIN, y), tline, fill="#64748B", font=f_sm)
-            y += 20
+        wy += 6
+        vp.text(MARGIN_PT, wy, "Terms & Conditions:", size=8.5, bold=True)
+        wy += 12
+        for tline in _wrap(str(quotation["terms"]), 55)[:3]:
+            vp.text(MARGIN_PT, wy, tline, size=8, color="#526071")
+            wy += 11
 
-    pages.append(img)
+    pages.append(vp)
     total_pages = len(pages)
     for idx, p in enumerate(pages, start=1):
-        pd = ImageDraw.Draw(p)
-        pd.line([MARGIN, A4_H - 54, A4_W - MARGIN, A4_H - 54], fill="#E2E8F0")
-        pd.text((MARGIN, A4_H - 40), "Quotation (Not a GST Tax Invoice)", fill="#64748B", font=f_sm)
-        pd.text((A4_W - 180, A4_H - 40), f"Page {idx} of {total_pages}", fill="#64748B", font=f_sm)
+        p.line(MARGIN_PT, PT_H - 36, PT_W - MARGIN_PT, PT_H - 36, color="#E2E6EC")
+        p.text(MARGIN_PT, PT_H - 22, "Quotation (Not a GST Tax Invoice)", size=8, color="#526071")
+        p.text(PT_W - 95, PT_H - 22, f"Page {idx} of {total_pages}", size=8, color="#526071")
 
-    return _to_pdf_bytes(pages)
+    return _build_pdf(pages)
 
 
 def render_booklet_pdf(
@@ -237,91 +279,128 @@ def render_booklet_pdf(
     biz: dict[str, Any],
 ) -> bytes:
     """
-    Render a multi-page A4 Product Booklet / Price List PDF across 5 templates:
-    editorial, wholesale, compact_price, visual_grid, promotional.
-    Strictly excludes purchase costs and margins.
+    Render a searchable, selectable-text A4 Product Booklet / Price List PDF
+    with balanced pagination across 6 template styles.
+    Strictly excludes purchase costs, margins, and internal workspace labels.
     """
-    template = booklet.get("template", "wholesale")
+    raw_tpl = str(booklet.get("template") or "wholesale")
+    tpl_map = {
+        "executive_minimal": "executive_minimal",
+        "modern_corporate": "modern_corporate",
+        "visual_catalogue": "visual_grid",
+        "wholesale_price": "compact_price",
+        "premium_editorial": "editorial",
+        "ink_saving": "ink_saving",
+    }
+    template = tpl_map.get(raw_tpl, raw_tpl)
     show_prices = bool(booklet.get("show_prices", True))
     title = str(booklet.get("title") or "Product Catalogue")
-    subtitle = str(booklet.get("subtitle") or "")
-    brand_hex = (biz.get("branding") or {}).get("primary_color") or "#2563EB"
+    subtitle = str(booklet.get("subtitle") or "Wholesale & Project Supply")
+    biz_name = _safe_biz_name(biz)
+    brand_hex = "#101828" if template == "ink_saving" else ((biz.get("branding") or {}).get("primary_color") or "#245BFF")
 
-    f_cover = _font(42, bold=True)
-    f_h2 = _font(22, bold=True)
-    f_b = _font(17, bold=True)
-    f_sm = _font(14, bold=False)
+    sorted_prods = sorted(products, key=lambda x: (str(x.get("brand") or "Standard").lower(), str(x.get("name") or "").lower()))
+    brands = sorted({str(p.get("brand") or "Standard") for p in sorted_prods})
 
-    pages: list[Image.Image] = []
+    pages: list[_VectorPage] = []
 
-    # Cover Page for editorial / promotional / wholesale
-    if template in ("editorial", "promotional", "wholesale"):
-        cover = Image.new("RGB", (A4_W, A4_H), "#0F172A" if template == "editorial" else "#FFFFFF")
-        cd = ImageDraw.Draw(cover)
-        fg = "#FFFFFF" if template == "editorial" else "#0F172A"
-        sub_fg = "#94A3B8" if template == "editorial" else "#475569"
-        cd.rectangle([0, 0, A4_W, 24], fill=brand_hex)
-        cd.text((MARGIN, 240), str(biz.get("legal_name") or biz.get("name") or "OrderPilot")[:40], fill=brand_hex if template != "editorial" else "#93C5FD", font=f_h2)
+    if template in ("editorial", "promotional", "wholesale", "modern_corporate"):
+        dark_cover = template == "editorial"
+        cover = _VectorPage()
+        if dark_cover:
+            cover.rect(0, 0, PT_W, PT_H, fill="#0B1220")
+        fg = "#FFFFFF" if dark_cover else "#101828"
+        sub_fg = "#94A3B8" if dark_cover else "#526071"
+        card_bg = "#141D2F" if dark_cover else "#F7F8FA"
+        card_border = "#243047" if dark_cover else "#E2E6EC"
+
+        cover.rect(0, 0, PT_W, 14, fill=brand_hex)
+        cover.text(MARGIN_PT, 90, biz_name.upper(), size=11, bold=True, color="#93C5FD" if dark_cover else brand_hex)
         for idx, tline in enumerate(_wrap(title, 28)[:3]):
-            cd.text((MARGIN, 320 + idx * 56), tline, fill=fg, font=f_cover)
+            cover.text(MARGIN_PT, 132 + idx * 30, tline, size=24, bold=True, color=fg)
         if subtitle:
-            cd.text((MARGIN, 520), subtitle[:70], fill=sub_fg, font=f_h2)
-        cd.text((MARGIN, A4_H - 140), f"{len(products)} Products · {'Price List Included' if show_prices else 'Technical Catalogue (No Prices)'}", fill=sub_fg, font=f_b)
+            cover.text(MARGIN_PT, 232, subtitle[:72], size=12, bold=True, color=sub_fg)
+
+        cover.rect(MARGIN_PT, 280, PT_W - 2 * MARGIN_PT, 160, fill=card_bg, stroke=card_border, lw=1.0)
+        cover.text(MARGIN_PT + 18, 308, "CATALOGUE OVERVIEW", size=8.5, bold=True, color=sub_fg)
+        cover.text(MARGIN_PT + 18, 332, f"{len(sorted_prods)} Verified Products across {len(brands)} Brands", size=13, bold=True, color=fg)
+        cover.text(
+            MARGIN_PT + 18,
+            356,
+            "Price List Included (INR)" if show_prices else "Technical Specification Catalogue (Price-Free)",
+            size=10,
+            bold=True,
+            color=sub_fg,
+        )
+        brand_preview = ", ".join(brands[:8]) + ("..." if len(brands) > 8 else "")
+        for bi, bline in enumerate(_wrap(f"Brands: {brand_preview}", 68)[:3]):
+            cover.text(MARGIN_PT + 18, 386 + bi * 15, bline, size=9, color=sub_fg)
+
+        contact_parts = [x for x in (biz.get("phone"), biz.get("email"), f"GSTIN: {biz['gstin']}" if biz.get("gstin") else None) if x]
+        if contact_parts:
+            cover.text(MARGIN_PT, PT_H - 72, " | ".join(contact_parts)[:90], size=8.5, color=sub_fg)
         pages.append(cover)
 
-    # Product Pages
-    per_page = 28 if template == "compact_price" else 12 if template == "visual_grid" else 16
-    for start in range(0, max(1, len(products)), per_page):
-        chunk = products[start : start + per_page]
-        p = Image.new("RGB", (A4_W, A4_H), "#FFFFFF")
-        d = ImageDraw.Draw(p)
-        d.rectangle([0, 0, A4_W, 76], fill="#F8FAFC")
-        d.rectangle([0, 76, A4_W, 80], fill=brand_hex)
-        d.text((MARGIN, 24), f"{title[:45]} — {biz.get('legal_name') or biz.get('name') or ''}"[:75], fill="#0F172A", font=f_h2)
+    max_per_page = (
+        28 if template in ("compact_price", "ink_saving")
+        else 10 if template == "visual_grid"
+        else 20
+    )
+    chunks = _paginate_balanced(sorted_prods, max_per_page)
 
-        y = 104
-        if template == "visual_grid":
-            # 2-column grid
-            col_w = (A4_W - MARGIN * 2 - 24) // 2
-            for idx, prod in enumerate(chunk):
-                cx = MARGIN + (idx % 2) * (col_w + 24)
-                cy = y + (idx // 2) * 240
-                d.rectangle([cx, cy, cx + col_w, cy + 216], fill="#F8FAFC", outline="#CBD5E1")
-                d.text((cx + 16, cy + 18), str(prod.get("brand") or "Standard")[:24], fill=brand_hex, font=f_sm)
-                for li, line in enumerate(_wrap(str(prod.get("name") or ""), 30)[:2]):
-                    d.text((cx + 16, cy + 44 + li * 24), line, fill="#0F172A", font=f_b)
-                d.text((cx + 16, cy + 108), f"SKU: {prod.get('sku', '')} · Unit: {prod.get('unit') or '—'}", fill="#475569", font=f_sm)
-                if show_prices:
-                    d.text((cx + 16, cy + 160), _inr(prod.get("list_price") if prod.get("list_price") is not None else prod.get("price")), fill="#0F172A", font=f_h2)
+    for chunk in chunks:
+        vp = _VectorPage()
+        if template != "ink_saving":
+            vp.rect(0, 0, PT_W, 40, fill="#F8FAFC")
+            vp.rect(0, 40, PT_W, 2.5, fill=brand_hex)
         else:
-            # Structured table
-            d.rectangle([MARGIN, y, A4_W - MARGIN, y + 38], fill="#0F172A")
-            d.text((MARGIN + 12, y + 9), "SKU", fill="#FFFFFF", font=f_sm)
-            d.text((220, y + 9), "Product Name", fill="#FFFFFF", font=f_sm)
-            d.text((700, y + 9), "Brand", fill="#FFFFFF", font=f_sm)
-            d.text((860, y + 9), "Unit", fill="#FFFFFF", font=f_sm)
-            if show_prices:
-                d.text((980, y + 9), "Price", fill="#FFFFFF", font=f_sm)
-            y += 42
-            rh = 44 if template == "compact_price" else 76
+            vp.line(MARGIN_PT, 40, PT_W - MARGIN_PT, 40, color="#101828", lw=1.2)
+        vp.text(MARGIN_PT, 26, f"{title[:42]} - {biz_name}"[:75], size=11, bold=True)
+
+        y = 56.0
+        if template == "visual_grid":
+            col_w = (PT_W - 2 * MARGIN_PT - 14) / 2
             for idx, prod in enumerate(chunk):
-                if idx % 2 == 1:
-                    d.rectangle([MARGIN, y, A4_W - MARGIN, y + rh], fill="#F8FAFC")
-                d.text((MARGIN + 12, y + 12), str(prod.get("sku") or "")[:16], fill="#334155", font=f_sm)
-                d.text((220, y + 12), str(prod.get("name") or "")[:44], fill="#111827", font=f_b)
-                d.text((700, y + 12), str(prod.get("brand") or "—")[:14], fill="#475569", font=f_sm)
-                d.text((860, y + 12), str(prod.get("unit") or "—")[:10], fill="#475569", font=f_sm)
+                cx = MARGIN_PT + (idx % 2) * (col_w + 14)
+                cy = y + (idx // 2) * 140
+                vp.rect(cx, cy, col_w, 126, fill="#F8FAFC", stroke="#CBD5E1")
+                vp.text(cx + 10, cy + 18, str(prod.get("brand") or "Standard")[:26], size=8, bold=True, color=brand_hex)
+                for li, line in enumerate(_wrap(str(prod.get("name") or ""), 32)[:2]):
+                    vp.text(cx + 10, cy + 36 + li * 13, line, size=9.5, bold=True)
+                vp.text(cx + 10, cy + 72, f"SKU: {prod.get('sku', '')} | Unit: {prod.get('unit') or '-'}", size=8, color="#526071")
                 if show_prices:
                     pval = prod.get("list_price") if prod.get("list_price") is not None else prod.get("price")
-                    d.text((980, y + 12), _inr(pval), fill="#0F172A", font=f_b)
+                    vp.text(cx + 10, cy + 102, _inr(pval), size=11, bold=True)
+        else:
+            hdr_fill = "#FFFFFF" if template == "ink_saving" else "#0F172A"
+            hdr_txt = "#101828" if template == "ink_saving" else "#FFFFFF"
+            vp.rect(MARGIN_PT, y, PT_W - 2 * MARGIN_PT, 22, fill=hdr_fill, stroke="#101828" if template == "ink_saving" else None)
+            vp.text(MARGIN_PT + 8, y + 14, "SKU", size=8.5, bold=True, color=hdr_txt)
+            vp.text(120, y + 14, "Product Name", size=8.5, bold=True, color=hdr_txt)
+            vp.text(365, y + 14, "Brand", size=8.5, bold=True, color=hdr_txt)
+            vp.text(440, y + 14, "Unit", size=8.5, bold=True, color=hdr_txt)
+            if show_prices:
+                vp.text(490, y + 14, "Price", size=8.5, bold=True, color=hdr_txt)
+            y += 24
+            rh = 24.0 if template in ("compact_price", "ink_saving") else 32.0
+            for idx, prod in enumerate(chunk):
+                if idx % 2 == 1 and template != "ink_saving":
+                    vp.rect(MARGIN_PT, y, PT_W - 2 * MARGIN_PT, rh, fill="#F8FAFC")
+                vp.text(MARGIN_PT + 8, y + 15, str(prod.get("sku") or "")[:14], size=8, color="#334155")
+                vp.text(120, y + 15, str(prod.get("name") or "")[:44], size=8.5, bold=True)
+                vp.text(365, y + 15, str(prod.get("brand") or "-")[:12], size=8, color="#526071")
+                vp.text(440, y + 15, str(prod.get("unit") or "-")[:8], size=8, color="#526071")
+                if show_prices:
+                    pval = prod.get("list_price") if prod.get("list_price") is not None else prod.get("price")
+                    vp.text(490, y + 15, _inr(pval), size=8.5, bold=True)
                 y += rh
-                d.line([MARGIN, y, A4_W - MARGIN, y], fill="#E2E8F0")
+                vp.line(MARGIN_PT, y, PT_W - MARGIN_PT, y, color="#E2E6EC")
 
-        pages.append(p)
+        pages.append(vp)
 
     total_pages = len(pages)
     for idx, p in enumerate(pages, start=1):
-        pd = ImageDraw.Draw(p)
-        pd.text((MARGIN, A4_H - 40), f"{biz.get('legal_name') or biz.get('name') or 'OrderPilot'} · Page {idx} of {total_pages}", fill="#64748B", font=f_sm)
+        p.line(MARGIN_PT, PT_H - 36, PT_W - MARGIN_PT, PT_H - 36, color="#E2E6EC")
+        p.text(MARGIN_PT, PT_H - 22, f"{biz_name} | Page {idx} of {total_pages}", size=8, color="#526071")
 
-    return _to_pdf_bytes(pages)
+    return _build_pdf(pages)

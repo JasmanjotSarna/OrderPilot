@@ -549,3 +549,49 @@ def register(app: FastAPI) -> None:
             "mode": "supabase",
             "workspaces": [{"id": bid, "name": name, "role": role} for bid, name, role in rows],
         }
+
+    class RegisterInput(m.Input):
+        full_name: str = Field(min_length=1, max_length=120)
+        email: str = Field(min_length=3, max_length=160)
+        password: str = Field(min_length=8, max_length=128)
+
+    @app.post("/auth/register")
+    def register_account(data: RegisterInput):
+        if m.auth == "local":
+            return {
+                "mode": "local",
+                "token": "local",
+                "business_id": 1,
+                "email_verification_required": False,
+                "message": "Local mode active — continue to workspace setup.",
+            }
+        import httpx
+
+        try:
+            r = httpx.post(
+                m.supabase + "/auth/v1/signup",
+                headers={"apikey": m.os.environ["SUPABASE_PUBLISHABLE_KEY"]},
+                json={
+                    "email": data.email,
+                    "password": data.password,
+                    "data": {"full_name": data.full_name},
+                },
+                timeout=10,
+            )
+            r.raise_for_status()
+            body = r.json()
+        except httpx.HTTPError as exc:
+            raise HTTPException(400, f"Could not create account: {exc}") from None
+
+        token = body.get("access_token")
+        return {
+            "mode": "supabase",
+            "token": token,
+            "business_id": None,
+            "email_verification_required": not bool(token),
+            "message": (
+                "Check your email to verify your account before signing in."
+                if not token
+                else "Account created."
+            ),
+        }

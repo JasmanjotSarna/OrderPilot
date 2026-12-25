@@ -481,9 +481,54 @@ export function QuotationsView({
               onChange={(e) => setEnqRaw(e.target.value)}
             />
           </div>
-          <Button type="submit" className="justify-self-start" disabled={busy}>
-            <FileText size={15} /> Create quotation draft
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" disabled={busy}>
+              <FileText size={15} /> Create quotation draft
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setErr("");
+                try {
+                  const q = await request("/quotations", {
+                    subject: "Sales Quotation",
+                    lines: [],
+                  });
+                  setActive(q);
+                  await refresh();
+                } catch (ex) {
+                  setErr((ex as Error).message);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Start blank quotation
+            </Button>
+            <button
+              type="button"
+              className="text-xs px-2.5 py-1.5 rounded-md border border-slate-200 hover:border-blue-400 text-slate-600"
+              onClick={() => {
+                setEnqCustomer("Sharma Traders");
+                setEnqRaw("Havells 1.5 red wire 10 coil, 32A DP MCB 15 pcs");
+              }}
+            >
+              Sample: Wire &amp; MCB enquiry
+            </button>
+            <button
+              type="button"
+              className="text-xs px-2.5 py-1.5 rounded-md border border-slate-200 hover:border-blue-400 text-slate-600"
+              onClick={() => {
+                setEnqCustomer("Gupta Electricals");
+                setEnqRaw("Anchor Roma 6A switch 50 pcs, Philips 9W LED bulb 40 pcs");
+              }}
+            >
+              Sample: Switches &amp; LED
+            </button>
+          </div>
         </form>
         {err && <p className="text-red-600 text-sm">{err}</p>}
       </section>

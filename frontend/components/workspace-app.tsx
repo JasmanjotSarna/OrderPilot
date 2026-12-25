@@ -46,6 +46,7 @@ import { CustomersView } from "../components/customers";
 import { QuotationsView } from "../components/quotations";
 import { BookletsView, BusinessProfileView } from "../components/booklets";
 import { PilotPanel, type PilotAction } from "../components/pilot-panel";
+import { OrderPilotLoader, OrderPilotMark } from "../components/brand";
 import {
   ClarificationPanel,
   CommandPalette,
@@ -698,6 +699,10 @@ export default function Page() {
     more: boolean;
   }>();
   const [onlyMissing, filterMissing] = useState(false);
+  const [productsLoading, setProductsLoading] = useState(false);
+  const [productsError, setProductsError] = useState("");
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState("");
   const [lookup, find] = useState("");
   const [linked, link] = useState<Product[]>([]);
   const [choices, options] = useState<Product[]>([]);
@@ -710,6 +715,12 @@ export default function Page() {
     let active = true;
     const controller = new AbortController();
     const search = page === 2 ? q : lookup;
+    const loadTimer = setTimeout(() => {
+      if (active && page === 2) {
+        setProductsLoading(true);
+        setProductsError("");
+      }
+    }, 0);
     const timer = setTimeout(() => {
       request(
         "/products?" +
@@ -724,17 +735,29 @@ export default function Page() {
       )
         .then((r) => {
           if (active) {
-            if (page === 2) found(r);
-            else options(r.items);
+            if (page === 2) {
+              found(r);
+              setProductsLoading(false);
+            } else {
+              options(r.items);
+            }
           }
         })
         .catch((e) => {
-          if (active && e.name !== "AbortError") fail(e.message);
+          if (active && e.name !== "AbortError") {
+            if (page === 2) {
+              setProductsError(e.message);
+              setProductsLoading(false);
+            } else {
+              fail(e.message);
+            }
+          }
         });
     }, 200);
     return () => {
       active = false;
       controller.abort();
+      clearTimeout(loadTimer);
       clearTimeout(timer);
     };
   }, [page, data, q, filter, offset, lookup, revision]);
@@ -756,6 +779,12 @@ export default function Page() {
     if (page !== 3) return;
     let active = true;
     const controller = new AbortController();
+    const loadTimer = setTimeout(() => {
+      if (active) {
+        setOrdersLoading(true);
+        setOrdersError("");
+      }
+    }, 0);
     const timer = setTimeout(
       () =>
         request(
@@ -772,16 +801,23 @@ export default function Page() {
           controller.signal,
         )
           .then((r) => {
-            if (active) list(r);
+            if (active) {
+              list(r);
+              setOrdersLoading(false);
+            }
           })
           .catch((e) => {
-            if (active && e.name !== "AbortError") fail(e.message);
+            if (active && e.name !== "AbortError") {
+              setOrdersError(e.message);
+              setOrdersLoading(false);
+            }
           }),
       200,
     );
     return () => {
       active = false;
       controller.abort();
+      clearTimeout(loadTimer);
       clearTimeout(timer);
     };
   }, [page, q, filter, issueFilter, sort, offset, revision]);
@@ -861,21 +897,21 @@ export default function Page() {
       request("/dashboard")
         .then(set)
         .catch((e) => fail(e.message));
-    list(undefined);
-
+    toggle(false);
+    edit(undefined);
+    fail("");
+    window.scrollTo(0, 0);
+    if (n === page) {
+      return;
+    }
     skip(0);
-    found(undefined);
     find("");
     link([]);
     options([]);
     setPage(n);
-    toggle(false);
     search("");
     select("");
     setIssueFilter("");
-    edit(undefined);
-    fail("");
-    window.scrollTo(0, 0);
   }
   function review(o: Order) {
     filterMissing(false);
@@ -958,8 +994,8 @@ export default function Page() {
     );
   if (!data)
     return (
-      <div className="min-h-screen bg-slate-50 p-6 sm:p-10 max-w-6xl mx-auto grid gap-6" role="status" aria-label="Loading workspace">
-        <div className="h-8 w-52 bg-slate-200 rounded-lg animate-pulse" />
+      <div className="min-h-screen bg-[#F7F8FA] p-6 sm:p-10 max-w-6xl mx-auto grid gap-6" role="status" aria-label="Loading workspace">
+        <OrderPilotLoader label="Opening workspace…" />
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => (
             <div key={i} className="h-24 bg-white border border-slate-200 rounded-xl p-4 grid gap-2">
@@ -1012,7 +1048,32 @@ export default function Page() {
       </div>
     );
   }
-  function table(headers: string[], rows: React.ReactNode[]) {
+  function table(
+    headers: string[],
+    rows: React.ReactNode[],
+    loadingFlag = false,
+    errorMsg = "",
+    onRetry?: () => void,
+  ) {
+    if (loadingFlag && !rows.length) {
+      return (
+        <div className="p-8 flex justify-center">
+          <OrderPilotLoader label="Loading records…" />
+        </div>
+      );
+    }
+    if (errorMsg && !rows.length) {
+      return (
+        <div role="alert" className="p-6 text-center grid gap-3 justify-items-center">
+          <p className="text-[#C73535] text-sm">{errorMsg}</p>
+          {onRetry && (
+            <Button type="button" variant="outline" onClick={onRetry}>
+              Retry
+            </Button>
+          )}
+        </div>
+      );
+    }
     return (
       <div className="overflow-auto -mx-5">
         <table>
@@ -1026,13 +1087,22 @@ export default function Page() {
           <tbody>{rows}</tbody>
         </table>
         {!rows.length && (
-          <p className="p-8 text-center">
-            {q || filter
-              ? "No matching records. Try another search."
-              : page === 2
-                ? "Add your first product to start matching orders."
-                : "No orders yet. Create a new order to get started."}
-          </p>
+          <div className="p-8 text-center grid gap-2 justify-items-center">
+            <b className="text-sm text-[#101828]">
+              {q || filter || issueFilter
+                ? "No matching records"
+                : page === 2
+                  ? "Let's build your product catalogue."
+                  : "No orders yet."}
+            </b>
+            <p className="text-xs text-[#526071]">
+              {q || filter || issueFilter
+                ? "Try clearing your search or status filter."
+                : page === 2
+                  ? "Import an Excel or CSV sheet, or add your first product."
+                  : "Paste a customer message or upload a file to create your first order."}
+            </p>
+          </div>
         )}
       </div>
     );
@@ -1135,36 +1205,45 @@ export default function Page() {
         <button aria-label="Menu" onClick={() => toggle(!menu)}>
           <Menu />
         </button>
-        OrderPilot AI
+        OrderPilot
       </header>
       <aside className={`${menu ? "show" : ""} ${collapsed ? "collapsed" : ""}`}>
         <div className="logo">
-          <span>
-            <Send size={21} />
-          </span>
-          <span className="logo-text">
-            OrderPilot <em>AI</em>
-          </span>
+          <OrderPilotMark size={24} variant="brand" />
+          <span className="logo-text">OrderPilot</span>
           <button
             type="button"
-            className="ml-auto hidden lg:inline-flex text-slate-400 hover:text-white"
+            className="ml-auto hidden lg:inline-flex text-[#526071] hover:text-[#101828]"
             aria-label="Toggle sidebar"
             onClick={() => setCollapsed(!collapsed)}
           >
-            {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+            {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
           </button>
           <button className="ml-auto lg:hidden" onClick={() => toggle(false)}>
             <X />
           </button>
         </div>
-        <small>WORKSPACE</small>
+        <div className="nav-label mx-1 mb-2 px-2.5 py-2 rounded-lg bg-white/80 border border-[#E2E6EC] flex items-center gap-2.5">
+          <span className="w-6 h-6 rounded-md bg-[#EEF3FF] text-[#245BFF] text-xs font-bold inline-flex items-center justify-center shrink-0">
+            {(bizProfile?.legal_name || data.business || "OP").slice(0, 2).toUpperCase()}
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs font-semibold op-ink text-[#101828] truncate">
+              {demo ? "Demo workspace" : bizProfile?.legal_name || data.business}
+            </div>
+            <div className="text-[11px] text-[#526071]">
+              {demo ? "Sample data" : data.role}
+            </div>
+          </div>
+        </div>
+        <small>Workspace</small>
         <button className={page === 0 ? "active" : ""} onClick={() => go(0)}>
-          <LayoutDashboard size={18} />
-          <span className="nav-label">Dashboard</span>
+          <LayoutDashboard size={16} />
+          <span className="nav-label">Overview</span>
         </button>
-        <button disabled={viewer} className={page === 1 ? "active" : ""} onClick={() => go(1)}>
-          <SquarePlus size={18} />
-          <span className="nav-label">New order</span>
+        <button className={(page === 3 && filter !== "Pending") || page === 5 ? "active" : ""} onClick={() => go(3)}>
+          <History size={16} />
+          <span className="nav-label">Orders</span>
         </button>
         <button
           className={page === 3 && filter === "Pending" ? "active" : ""}
@@ -1173,66 +1252,65 @@ export default function Page() {
             select("Pending");
           }}
         >
-          <Clock3 size={18} />
-          <span className="nav-label flex-1 text-left">Needs Review</span>
+          <Clock3 size={16} />
+          <span className="nav-label flex-1 text-left">Review queue</span>
           {(data.counts.Pending ?? 0) > 0 && (
-            <span className="nav-label text-xs px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300">
+            <span className="nav-label text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-amber-100 text-[#A85B00]">
               {data.counts.Pending}
             </span>
           )}
         </button>
-        <small>OPERATIONS &amp; BUSINESS</small>
-        <button className={page === 9 ? "active" : ""} onClick={() => go(9)}>
-          <FileText size={18} />
-          <span className="nav-label">Quotations</span>
+        <button disabled={viewer} className={page === 1 ? "active" : ""} onClick={() => go(1)}>
+          <SquarePlus size={16} />
+          <span className="nav-label">New order</span>
         </button>
-        <button className={(page === 3 && filter !== "Pending") || page === 5 ? "active" : ""} onClick={() => go(3)}>
-          <History size={18} />
-          <span className="nav-label">Order history</span>
-        </button>
-        <button className={page === 2 ? "active" : ""} onClick={() => go(2)}>
-          <Boxes size={18} />
-          <span className="nav-label">Product catalogue</span>
-        </button>
-        <button className={page === 10 ? "active" : ""} onClick={() => go(10)}>
-          <BookOpen size={18} />
-          <span className="nav-label">Booklet Studio</span>
-        </button>
+        <small>Business</small>
         <button className={page === 6 ? "active" : ""} onClick={() => go(6)}>
-          <Users size={18} />
+          <Users size={16} />
           <span className="nav-label">Customers</span>
         </button>
-        <small>INTELLIGENCE &amp; ADMIN</small>
+        <button className={page === 2 ? "active" : ""} onClick={() => go(2)}>
+          <Boxes size={16} />
+          <span className="nav-label">Products</span>
+        </button>
+        <button className={page === 9 ? "active" : ""} onClick={() => go(9)}>
+          <FileText size={16} />
+          <span className="nav-label">Quotations</span>
+        </button>
+        <button className={page === 10 ? "active" : ""} onClick={() => go(10)}>
+          <BookOpen size={16} />
+          <span className="nav-label">Booklets</span>
+        </button>
+        <small>Insights</small>
         <button className={page === 7 ? "active" : ""} onClick={() => go(7)}>
-          <BarChart3 size={18} />
-          <span className="nav-label">Analytics &amp; Health</span>
+          <BarChart3 size={16} />
+          <span className="nav-label">Analytics</span>
         </button>
-        <button className={page === 8 ? "active" : ""} onClick={() => go(8)}>
-          <CheckSquare size={18} />
-          <span className="nav-label">Onboarding</span>
-        </button>
-        <button className={page === 4 ? "active" : ""} onClick={() => go(4)}>
-          <Settings size={18} />
-          <span className="nav-label">Settings</span>
-        </button>
-        <div className="mt-auto border-t border-slate-700 pt-4 space-y-2.5">
-          <div className="flex items-center gap-3">
-            <Database size={19} />
-            <div className="nav-label">
-              {demo ? "Demo workspace" : data.business}
-              <div className="text-xs mt-1 text-slate-400">
-                {demo ? "Local demo" : "Role · " + data.role}
-              </div>
-            </div>
-          </div>
-          <div className="nav-label flex items-center justify-between text-xs pt-1">
-            <Link href="/" className="text-slate-400 hover:text-white transition-colors">
-              Public Site
+        <div className="mt-auto border-t border-[#E2E6EC] pt-3 grid gap-0.5">
+          <button type="button" className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] font-medium hover:bg-black/5" onClick={() => setPilotOpen(!pilotOpen)}>
+            <Compass size={16} />
+            <span className="nav-label">Ask Pilot</span>
+          </button>
+          <Link href="/help" className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] font-medium hover:bg-black/5">
+            <HelpCircle size={16} />
+            <span className="nav-label">Help</span>
+          </Link>
+          <button className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] font-medium hover:bg-black/5 ${page === 8 ? "active" : ""}`} onClick={() => go(8)}>
+            <CheckSquare size={16} />
+            <span className="nav-label">Setup checklist</span>
+          </button>
+          <button className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[13.5px] font-medium hover:bg-black/5 ${page === 4 ? "active" : ""}`} onClick={() => go(4)}>
+            <Settings size={16} />
+            <span className="nav-label">Settings</span>
+          </button>
+          <div className="nav-label flex items-center justify-between text-xs px-2.5 pt-2">
+            <Link href="/" className="text-[#526071] hover:text-[#101828]">
+              Public site
             </Link>
             {!demo && (
               <button
                 type="button"
-                className="text-slate-400 hover:text-white transition-colors"
+                className="text-[#526071] hover:text-[#101828]"
                 onClick={() => {
                   try {
                     sessionStorage.removeItem("op_token");
@@ -1249,64 +1327,48 @@ export default function Page() {
         </div>
       </aside>
       <main className={`${collapsed ? "collapsed" : ""} ${compactDensity ? "compact" : ""}`}>
-        <div className="bar mb-7">
-          <div>
-            <div className="text-xs text-slate-500 mb-1">
-              OrderPilot / {page === 5 && order ? `Order history / ${ref(order.id)}` : pages[page]}
-            </div>
-            <h1>{page === 5 && order ? ref(order.id) : pages[page]}</h1>
-            <p>
-              {
-                [
-                  "Operational overview, triage, and verified order value",
-                  "Paste text, Ctrl+V screenshot, or upload PDF / Excel / CSV",
-                  "Manage products, specifications, and approved aliases",
-                  "Search, filter, and review customer orders",
-                  "Workspace configuration and role permissions",
-                  order?.customer || "Customer unspecified",
-                  "Customer profiles, order history, aliases, and repeat orders",
-                  "Catalogue health, top products, and source breakdown",
-                  "Guided workspace setup checklist",
-                  "Create quotations from enquiries, track margins, and convert to orders",
-                  "Design branded PDF product catalogues and customer price lists",
-                ][page]
-              }
-            </p>
+        {/* Top Command Bar */}
+        <div className="op-cmd-bar sticky top-0 z-10 bg-white/95 backdrop-blur border border-[#E2E6EC] rounded-xl px-4 py-2.5 mt-4 mb-6 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <span className="text-sm font-semibold op-ink text-[#101828]">
+              {page === 5 && order ? `Orders / ${ref(order.id)}` : ["Overview", "New order", "Products", "Orders", "Settings", "Order review", "Customers", "Analytics", "Setup checklist", "Quotations", "Booklets"][page]}
+            </span>
+            {demo && (
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-[#EEF3FF] text-[#245BFF]">
+                Demo workspace
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setCmdOpen(true)}
+              className="op-action-pill inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#E2E6EC] bg-[#F7F8FA] text-xs text-[#526071] hover:border-slate-300"
+            >
+              <Search size={13} />
+              <span className="hidden sm:inline">Search or jump…</span>
+              <kbd className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-[#E2E6EC] text-slate-600">Ctrl+K</kbd>
+            </button>
             <Button type="button" variant="outline" onClick={() => setPilotOpen(!pilotOpen)}>
               <Compass size={15} /> Ask Pilot
-            </Button>
-            <Button type="button" variant="outline" onClick={() => setCmdOpen(true)}>
-              <Search size={15} /> Search (Ctrl+K)
             </Button>
             <Button type="button" variant="outline" aria-label="Toggle theme" onClick={() => setDark(!dark)}>
               {dark ? <Sun size={15} /> : <Moon size={15} />}
             </Button>
-            <Button type="button" variant="outline" aria-label="Keyboard shortcuts" onClick={() => setHelpOpen(true)}>
-              <HelpCircle size={15} />
-            </Button>
             {page === 2 ? (
               <Button disabled={!owner} onClick={() => edit({})}>
-                <Plus />
-                Add product
+                <Plus size={15} /> Add product
               </Button>
             ) : (
               page !== 1 &&
               page !== 5 && (
                 <Button disabled={viewer} onClick={() => go(1)}>
-                  <Plus />
-                  New order
+                  <Plus size={15} /> New order
                 </Button>
               )
             )}
           </div>
         </div>
-        {demo && (
-          <div className="mb-4 text-xs font-medium text-blue-700 flex items-center gap-2">
-            <Database size={14} /> Demo data · Isolated local workspace
-          </div>
-        )}
         {walkthrough && (
           <div className="mb-4 p-3 rounded-xl border border-blue-200 bg-blue-50/70 flex flex-wrap items-center justify-between gap-3 text-sm">
             <div>
@@ -1319,17 +1381,32 @@ export default function Page() {
               {walkthrough.index + 1 < walkthrough.steps.length ? (
                 <Button
                   type="button"
+                  disabled={
+                    walkthrough.title.toLowerCase().includes("import") &&
+                    walkthrough.index === 0 &&
+                    !importing
+                  }
                   onClick={() => {
                     const next = walkthrough.index + 1;
                     setWalkthrough({ ...walkthrough, index: next });
                     go(walkthrough.steps[next].page);
                   }}
                 >
-                  Next step
+                  {walkthrough.title.toLowerCase().includes("import") &&
+                  walkthrough.index === 0 &&
+                  !importing
+                    ? "Open 'Import catalogue' first"
+                    : "Next step"}
                 </Button>
               ) : (
-                <Button type="button" onClick={() => setWalkthrough(null)}>
-                  Finish
+                <Button
+                  type="button"
+                  disabled={walkthrough.title.toLowerCase().includes("import") && importing}
+                  onClick={() => setWalkthrough(null)}
+                >
+                  {walkthrough.title.toLowerCase().includes("import") && importing
+                    ? "Confirm import to finish"
+                    : "Finish"}
                 </Button>
               )}
               <Button type="button" variant="outline" onClick={() => setWalkthrough(null)}>
@@ -1346,116 +1423,170 @@ export default function Page() {
         <fieldset disabled={busy} className="grid min-w-0 gap-5">
           {page === 0 && (
             <>
-              <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight text-[#101828]">
+                    {bizProfile?.legal_name ? `Overview · ${bizProfile.legal_name}` : "Overview"}
+                  </h1>
+                  <p className="text-sm text-[#526071] mt-1">
+                    {(data.counts.Pending ?? 0) > 0
+                      ? `${data.counts.Pending} orders are waiting for your review.`
+                      : "You're all caught up on pending reviews."}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  {(data.counts.Pending ?? 0) > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        go(3);
+                        select("Pending");
+                      }}
+                    >
+                      Review pending ({data.counts.Pending})
+                    </Button>
+                  )}
+                  <Button type="button" disabled={viewer} onClick={() => go(9)}>
+                    Create quotation
+                  </Button>
+                </div>
+              </div>
+
+              <div className="bg-white border border-[#E2E6EC] rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#E2E6EC]">
                 <button
                   type="button"
-                  className="p-4 text-left hover:bg-slate-50 transition-colors"
+                  className="p-4 text-left hover:bg-[#F7F8FA] transition-colors"
                   onClick={() => go(3)}
                 >
-                  <div className="text-xs font-medium text-slate-500">Orders today · Total {data.total}</div>
-                  <div className="text-2xl font-semibold mt-1 text-slate-900">{data.today}</div>
+                  <div className="text-xs font-medium text-[#526071]">Orders today · Total {data.total}</div>
+                  <div className="text-2xl font-semibold mt-1 op-ink text-[#101828]">{data.today}</div>
                 </button>
                 <button
                   type="button"
-                  className="p-4 text-left hover:bg-slate-50 transition-colors"
+                  className="p-4 text-left hover:bg-[#F7F8FA] transition-colors"
                   onClick={() => {
                     go(3);
                     select("Pending");
                   }}
                 >
-                  <div className="text-xs font-medium text-slate-500">Pending review</div>
-                  <div className="text-2xl font-semibold mt-1 text-amber-600">{data.counts.Pending ?? 0}</div>
+                  <div className="text-xs font-medium text-[#526071]">Awaiting review</div>
+                  <div className="text-2xl font-semibold mt-1 text-[#A85B00]">{data.counts.Pending ?? 0}</div>
                 </button>
                 <button
                   type="button"
-                  className="p-4 text-left hover:bg-slate-50 transition-colors"
+                  className="p-4 text-left hover:bg-[#F7F8FA] transition-colors"
                   onClick={() => {
                     go(3);
                     select("Approved");
                   }}
                 >
-                  <div className="text-xs font-medium text-slate-500">Approved orders</div>
-                  <div className="text-2xl font-semibold mt-1 text-emerald-600">{data.counts.Approved ?? 0}</div>
+                  <div className="text-xs font-medium text-[#526071]">Approved orders</div>
+                  <div className="text-2xl font-semibold mt-1 text-[#087A55]">{data.counts.Approved ?? 0}</div>
                 </button>
                 <button
                   type="button"
-                  className="p-4 text-left hover:bg-slate-50 transition-colors"
+                  className="p-4 text-left hover:bg-[#F7F8FA] transition-colors"
                   onClick={() => go(7)}
                 >
-                  <div className="text-xs font-medium text-slate-500">
-                    Verified value{analytics?.partial_value_orders ? " (Partial)" : ""}
+                  <div className="text-xs font-medium text-[#526071]">
+                    Verified order value{analytics?.partial_value_orders ? " (Partial)" : ""}
                   </div>
-                  <div className="text-2xl font-semibold mt-1 text-slate-900">
+                  <div className="text-2xl font-semibold mt-1 op-ink text-[#101828]">
                     ₹{(analytics?.verified_value ?? 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}
                   </div>
                 </button>
               </div>
+
               {analytics && (
-                <>
-                  <div className="bg-white border border-slate-200 border-l-4 border-l-amber-500 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-semibold text-slate-700 mr-1">Needs attention:</span>
+                <section className="grid gap-4">
+                  <div className="bar">
+                    <div>
+                      <h2>Action centre</h2>
+                      <p className="text-xs text-[#526071]">Prioritised blockers preventing order approval</p>
+                    </div>
+                    <button className="link text-xs" onClick={() => { go(3); select("Pending"); }}>
+                      Open review queue <ArrowRight />
+                    </button>
+                  </div>
+
+                  {/* Only show non-zero actionable blockers */}
+                  <div className="flex flex-wrap gap-2 text-xs">
+                    {analytics.needs_attention.unmatched > 0 && (
                       <button
-                        className="px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400"
+                        type="button"
+                        className="op-action-pill px-3 py-1.5 rounded-lg border border-[#E2E6EC] bg-[#F7F8FA] hover:border-[#245BFF] font-medium"
                         onClick={() => { go(3); select("Pending"); setIssueFilter("unmatched"); }}
                       >
-                        Unmatched <b>{analytics.needs_attention.unmatched}</b>
+                        {analytics.needs_attention.unmatched} products need matching → <span className="text-[#245BFF]">Match products</span>
                       </button>
+                    )}
+                    {analytics.needs_attention.missing_qty > 0 && (
                       <button
-                        className="px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400"
+                        type="button"
+                        className="op-action-pill px-3 py-1.5 rounded-lg border border-[#E2E6EC] bg-[#F7F8FA] hover:border-[#245BFF] font-medium"
                         onClick={() => { go(3); select("Pending"); setIssueFilter("missing_qty"); }}
                       >
-                        Missing qty <b>{analytics.needs_attention.missing_qty}</b>
+                        {analytics.needs_attention.missing_qty} quantity needs confirmation → <span className="text-[#245BFF]">Confirm quantity</span>
                       </button>
+                    )}
+                    {analytics.needs_attention.conflicts > 0 && (
                       <button
-                        className="px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400"
+                        type="button"
+                        className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50/70 font-medium text-[#C73535]"
                         onClick={() => { go(3); select("Pending"); setIssueFilter("conflicts"); }}
                       >
-                        Conflicts <b>{analytics.needs_attention.conflicts}</b>
+                        {analytics.needs_attention.conflicts} spec conflicts
                       </button>
+                    )}
+                    {analytics.needs_attention.incomplete_pricing > 0 && (
                       <button
-                        className="px-2.5 py-1 rounded-md border border-slate-200 hover:border-blue-400"
+                        type="button"
+                        className="op-action-pill px-3 py-1.5 rounded-lg border border-[#E2E6EC] bg-[#F7F8FA] hover:border-[#245BFF] font-medium"
                         onClick={() => { go(3); select("Pending"); setIssueFilter("incomplete_pricing"); }}
                       >
-                        Incomplete pricing <b>{analytics.needs_attention.incomplete_pricing}</b>
+                        {analytics.needs_attention.incomplete_pricing} orders have incomplete pricing → <span className="text-[#245BFF]">Review prices</span>
                       </button>
-                      <span className="px-2.5 py-1 rounded-md border border-slate-200 text-slate-600">
-                        Failed jobs <b>{data.jobs.Failed ?? 0}</b>
+                    )}
+                    {(data.jobs.Failed ?? 0) > 0 && (
+                      <span className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-[#C73535] font-medium">
+                        {data.jobs.Failed} failed jobs
                       </span>
-                    </div>
-                    <button className="link text-xs" onClick={() => go(0)}>Refresh</button>
+                    )}
                   </div>
-                  {(analytics.attention_orders?.length ?? 0) > 0 && (
-                    <section className="pb-0">
-                      <div className="bar mb-3">
-                        <h2>Needs your attention</h2>
-                        <button
-                          className="link"
-                          onClick={() => { go(3); select("Pending"); }}
-                        >
-                          Review queue <ArrowRight />
-                        </button>
-                      </div>
-                      <div className="overflow-x-auto">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>Order</th>
-                              <th>Customer</th>
-                              <th>Source</th>
-                              <th>Issue</th>
-                              <th>Value</th>
-                              <th />
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {analytics.attention_orders!.map((item) => (
+
+                  {(analytics.attention_orders?.length ?? 0) > 0 ? (
+                    <div className="overflow-x-auto -mx-5">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Customer</th>
+                            <th>Order</th>
+                            <th>Source</th>
+                            <th>Issue</th>
+                            <th>Value</th>
+                            <th />
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {analytics.attention_orders!.map((item) => {
+                            const srcLabel =
+                              item.source === "text"
+                                ? "Pasted text"
+                                : item.source === "csv" || item.source === "xlsx"
+                                  ? "Spreadsheet"
+                                  : item.source === "pdf"
+                                    ? "PDF"
+                                    : item.source === "image"
+                                      ? "Image"
+                                      : item.source;
+                            return (
                               <tr key={item.id} onClick={() => showOrder(item.id)}>
-                                <td className="font-mono text-xs">{ref(item.id)}</td>
-                                <td className="font-medium">{item.customer}</td>
-                                <td className="text-xs text-slate-500">{item.source}</td>
+                                <td className="font-semibold text-[#101828]">{item.customer}</td>
+                                <td className="font-mono text-xs text-[#526071]">{ref(item.id)}</td>
+                                <td className="text-xs text-[#526071]">{srcLabel}</td>
                                 <td>
-                                  <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 border border-amber-200">
+                                  <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-[#A85B00] border border-amber-200">
                                     {item.issue}
                                   </span>
                                 </td>
@@ -1465,16 +1596,25 @@ export default function Page() {
                                     : "—"}
                                 </td>
                                 <td className="text-right">
-                                  <span className="link text-xs">Review</span>
+                                  <span className="link text-xs">Open</span>
                                 </td>
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </section>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl bg-emerald-50/60 border border-emerald-200 p-4 flex items-center justify-between text-sm">
+                      <span className="inline-flex items-center gap-2 font-medium text-[#087A55]">
+                        <OrderPilotMark size={20} variant="brand" /> You&apos;re all caught up. No orders waiting for review.
+                      </span>
+                      <Button type="button" variant="outline" onClick={() => go(1)}>
+                        New order
+                      </Button>
+                    </div>
                   )}
-                </>
+                </section>
               )}
               <Trends data={data} />
             </>
@@ -1581,6 +1721,9 @@ export default function Page() {
                     </td>
                   </tr>
                 )),
+                page === 3 ? ordersLoading : false,
+                page === 3 ? ordersError : "",
+                () => invalidate((x) => x + 1),
               )}
             </section>
           )}
@@ -1772,8 +1915,10 @@ export default function Page() {
                   api={api}
                   headers={session}
                   refresh={() => {
-                    found(undefined);
                     invalidate((x) => x + 1);
+                    if (walkthrough?.title.toLowerCase().includes("import")) {
+                      setWalkthrough(null);
+                    }
                   }}
                 />
               )}
@@ -1937,6 +2082,9 @@ export default function Page() {
                       </td>
                     </tr>
                   )),
+                  productsLoading,
+                  productsError,
+                  () => invalidate((x) => x + 1),
                 )}
               </section>
             </>
@@ -2436,7 +2584,13 @@ export default function Page() {
                           }
                         >
                           <ShieldCheck />
-                          Approve order
+                          {(() => {
+                            const missingQtyCnt = lines.filter((l) => l.quantity == null || l.quantity <= 0).length;
+                            const unmatchedCnt = lines.filter(unmatched).length;
+                            if (missingQtyCnt > 0) return `Confirm ${missingQtyCnt} quantit${missingQtyCnt === 1 ? "y" : "ies"} to approve`;
+                            if (unmatchedCnt > 0) return `Match ${unmatchedCnt} product${unmatchedCnt === 1 ? "" : "s"} to continue`;
+                            return "Approve order";
+                          })()}
                         </Button>
                       </div>
                       <ClarificationPanel orderId={order.id} request={request} />
@@ -2623,7 +2777,7 @@ export default function Page() {
                 </section>
               )}
               {analytics && (
-                <div className="grid md:grid-cols-2 gap-5">
+                <div className="grid md:grid-cols-3 gap-5">
                   <section className="grid gap-2">
                     <b>Top ordered products</b>
                     {analytics.top_products.map((tp) => (
@@ -2643,6 +2797,15 @@ export default function Page() {
                       </div>
                     ))}
                     {analytics.top_customers.length === 0 && <p className="text-sm text-slate-500">No customer history yet.</p>}
+                  </section>
+                  <section className="grid gap-2">
+                    <b>Orders by source</b>
+                    {Object.entries(analytics.by_source).map(([src, cnt]) => (
+                      <div key={src} className="flex justify-between text-sm border-b border-slate-100 py-1.5">
+                        <span className="capitalize">{src}</span>
+                        <b>{cnt}</b>
+                      </div>
+                    ))}
                   </section>
                 </div>
               )}

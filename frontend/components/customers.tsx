@@ -40,9 +40,14 @@ export function CustomersView({
 
   useEffect(() => {
     request("/customers?limit=100&q=" + encodeURIComponent(q))
-      .then(setList)
+      .then((rows: CustomerRow[]) => {
+        setList(rows);
+        if (!selected && rows.length > 0) {
+          request(`/customers/${rows[0].id}`).then(setSelected).catch(() => {});
+        }
+      })
       .catch((e) => setErr(e.message));
-  }, [q, request]);
+  }, [q, request, selected]);
 
   async function loadProfile(id: number) {
     setErr("");
