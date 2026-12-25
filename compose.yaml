@@ -1,0 +1,13 @@
+services:
+  api:
+    build: ./backend
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["pilot:/app/data"]
+    environment:
+      ORDERPILOT_DEMO: "${ORDERPILOT_DEMO:-0}"
+  ui:
+    build: ./frontend
+    ports: ["127.0.0.1:3000:80"]
+    depends_on: [api]
+volumes:
+  pilot: {}
