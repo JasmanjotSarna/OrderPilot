@@ -8,7 +8,7 @@ const TOPICS = [
   ["2. Processing WhatsApp & Hinglish orders", "Open New order, choose or type a customer name, and paste the WhatsApp message (or press Ctrl+V for a screenshot, or upload PDF/Excel/CSV). Click Read order to match products."],
   ["3. Reviewing uncertain items & quantities", "OrderPilot never invents missing quantities or silently swaps electrical specs (1.5 vs 2.5 sqmm, SP vs DP). Use the split-screen Review view to confirm uncertain lines before clicking Approve."],
   ["4. Creating quotations & product booklets", "Use Quotations to turn an enquiry into a GST-calculated quote (owner-only margin stays hidden from customer PDFs), and Booklet Studio to publish branded PDF price lists."],
-  ["5. Exporting approved orders", "Once approved, download standard Excel, TallyPrime-formatted Excel, Tally XML, or an Order Confirmation PDF. Always test Tally imports on a sample company file first."],
+  ["5. Exporting approved orders", "Once approved, download standard Excel, TallyPrime-formatted Excel, Tally XML, or an Order Confirmation PDF. Tally desktop compatibility is unverified."],
 ];
 
 export default function HelpPage() {

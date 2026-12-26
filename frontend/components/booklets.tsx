@@ -14,10 +14,10 @@ type ProductItem = {
 
 const TEMPLATES = [
   { id: "executive_minimal", name: "Executive Minimal", desc: "Clean tables, restrained ink", cover: false },
-  { id: "modern_corporate", name: "Modern Corporate", desc: "Branded cover & structured rows", cover: true },
-  { id: "visual_catalogue", name: "Visual Catalogue", desc: "2-column product cards", cover: true },
+  { id: "modern_corporate", name: "Modern Corporate", desc: "Branded headers & structured rows", cover: true },
+  { id: "visual_catalogue", name: "Visual Catalogue", desc: "Spacious product rows", cover: true },
   { id: "wholesale_price", name: "Wholesale Price List", desc: "High-density SKU & rate sheet", cover: false },
-  { id: "premium_editorial", name: "Premium Editorial", desc: "Dark cover & spacious layout", cover: true },
+  { id: "premium_editorial", name: "Premium Editorial", desc: "Spacious editorial layout", cover: true },
   { id: "ink_saving", name: "Ink-Saving Print", desc: "High-contrast print-friendly", cover: false },
 ];
 
@@ -26,12 +26,29 @@ const inr = (n: number | null | undefined) =>
     ? "—"
     : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(n);
 
+// Preserve decimal input through percentage application, rounding half-up once to paise.
+function dealerRate(price: number | null, discount: number) {
+  if (price == null) return null;
+  function fraction(n: number) {
+    const [mantissa, power = "0"] = String(n).split("e");
+    const [whole, decimal = ""] = mantissa.split(".");
+    const scale = decimal.length - Number(power);
+    return [BigInt(whole + decimal) * 10n ** BigInt(Math.max(0, -scale)), 10n ** BigInt(Math.max(0, scale))];
+  }
+  const [amount, scale] = fraction(price);
+  const [pct, divisor] = fraction(discount);
+  const denominator = scale * divisor;
+  return Number((amount * (100n * divisor - pct) + denominator / 2n) / denominator) / 100;
+}
+
 export function BookletsView({
+  initialBrand = "",
   api,
   headers,
   owner,
   request,
 }: {
+  initialBrand?: string;
   api: string;
   headers: Record<string, string>;
   owner: boolean;
@@ -48,10 +65,10 @@ export function BookletsView({
   const [template, setTemplate] = useState("modern_corporate");
   const [showPrices, setShowPrices] = useState(true);
   const [priceListId, setPriceListId] = useState("");
-  const [selectionMode, setSelectionMode] = useState<"all" | "custom">("all");
+  const [selectionMode, setSelectionMode] = useState<"all" | "custom">(initialBrand ? "custom" : "all");
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [prodSearch, setProdSearch] = useState("");
-  const [brandFilter, setBrandFilter] = useState("");
+  const [brandFilter, setBrandFilter] = useState(initialBrand);
 
   const [previewPage, setPreviewPage] = useState(0);
   const [zoom, setZoom] = useState(100);
@@ -76,9 +93,26 @@ export function BookletsView({
   useEffect(() => {
     request("/booklets").then(setBooklets).catch((e) => setErr((e as Error).message));
     request("/price-lists").then(setPriceLists).catch(() => {});
-    request("/products?limit=200").then((r) => setAllProducts(r.items || [])).catch(() => {});
+    const controller = new AbortController();
+    async function loadCatalogue() {
+      const rows: ProductItem[] = [];
+      while (!controller.signal.aborted) {
+        const result = await request("/products?size=100&offset=" + rows.length);
+        rows.push(...result.items);
+        if (!result.more) {
+          if (!controller.signal.aborted) {
+            setAllProducts(rows);
+            if (initialBrand) setSelectedIds(rows.filter(p => p.brand === initialBrand).map(p => p.id));
+          }
+          return;
+        }
+        if (!result.items.length) throw Error("Catalogue changed. Reload to continue.");
+      }
+    }
+    loadCatalogue().catch(e => setErr(e.message));
     request("/business-profile").then(setBizProf).catch(() => {});
-  }, [request]);
+    return () => controller.abort();
+  }, [request, initialBrand]);
 
   const brands = [...new Set(allProducts.map((p) => p.brand).filter((b): b is string => !!b))];
   const filteredCatalog = allProducts.filter((p) => {
@@ -137,7 +171,9 @@ export function BookletsView({
     }
   }
 
-  async function downloadPdf(explicitId?: number) {
+  const [proof, setProof] = useState("");
+  useEffect(() => () => { if (proof) URL.revokeObjectURL(proof); }, [proof]);
+  async function downloadPdf(explicitId?: number, preview = false) {
     if (downloading) return;
     setDownloading(true);
     setErr("");
@@ -147,6 +183,7 @@ export function BookletsView({
       const r = await fetch(`${api}/booklets/${targetId}/pdf`, { method: "POST", headers: { ...headers } });
       if (!r.ok) throw Error("Could not generate booklet PDF. Please try again.");
       const blob = await r.blob();
+      if (preview) { setProof(URL.createObjectURL(blob)); return; }
       const safeBiz = bizDisplayName.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "");
       const safeTitle = (title || "Catalogue").replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_|_$/g, "");
       const a = document.createElement("a");
@@ -182,13 +219,18 @@ export function BookletsView({
           <span className="text-xs px-2 py-0.5 rounded-md bg-[#F7F8FA] border border-[#E2E6EC] text-[#526071]">
             {activeId ? `Saved #${activeId}` : "Draft"}
           </span>
-          {savedMsg && <span className="text-xs text-[#087A55] font-medium">{savedMsg}</span>}
+          {activeId && savedMsg && <span className="text-xs text-[#087A55] font-medium">{savedMsg}</span>}
         </div>
         <div className="flex items-center gap-2">
-          <Button type="button" variant="outline" disabled={saving} onClick={saveDraft}>
+          <Button type="button" variant="outline" disabled={saving || !chosenProducts.length} onClick={saveDraft}>
             <Save size={14} /> {saving ? "Saving…" : "Save Draft"}
           </Button>
-          <Button type="button" disabled={downloading || chosenProducts.length === 0} onClick={() => downloadPdf()}>
+          {proof && <dialog ref={el => { if (el && !el.open) el.showModal(); }} onClose={() => setProof("")} className="m-auto w-[95vw] h-[94vh] p-3 rounded-xl">
+            <Button type="button" onClick={() => setProof("")}>Close preview</Button>
+            <iframe src={proof} title="Exported PDF preview" className="w-full h-[90%] mt-2" />
+          </dialog>}
+          <Button type="button" variant="outline" disabled={saving || downloading || !chosenProducts.length} onClick={() => downloadPdf(undefined,true)}>Preview PDF</Button>
+          <Button type="button" disabled={saving || downloading || chosenProducts.length === 0} onClick={() => downloadPdf()}>
             <Download size={14} /> {downloading ? "Preparing PDF…" : "Download PDF"}
           </Button>
         </div>
@@ -291,11 +333,11 @@ export function BookletsView({
                   </select>
                 </div>
                 <div className="flex justify-between text-xs text-[#245BFF]">
-                  <button type="button" onClick={() => setSelectedIds(filteredCatalog.map((p) => p.id))}>Select visible</button>
-                  <button type="button" onClick={() => setSelectedIds([])}>Clear</button>
+                  <button type="button" onClick={() => { setActiveId(null); setSelectedIds(filteredCatalog.map((p) => p.id)); }}>Select visible</button>
+                  <button type="button" onClick={() => { setActiveId(null); setSelectedIds([]); }}>Clear</button>
                 </div>
                 <div className="max-h-48 overflow-y-auto border border-[#E2E6EC] rounded-lg divide-y divide-[#E2E6EC] text-xs">
-                  {filteredCatalog.slice(0, 60).map((p) => {
+                  {filteredCatalog.map((p) => {
                     const checked = selectedIds.includes(p.id);
                     return (
                       <label key={p.id} className="flex items-center gap-2 px-2.5 py-1.5 cursor-pointer hover:bg-[#F7F8FA]">
@@ -303,10 +345,11 @@ export function BookletsView({
                           type="checkbox"
                           className="!w-auto"
                           checked={checked}
-                          onChange={() =>
+                          onChange={() => {
+                            setActiveId(null);
                             setSelectedIds((prev) =>
                               checked ? prev.filter((id) => id !== p.id) : [...prev, p.id],
-                            )
+                            ); }
                           }
                         />
                         <span className="truncate flex-1">{p.name}</span>
@@ -334,7 +377,7 @@ export function BookletsView({
                 <ChevronLeft size={14} />
               </button>
               <span className="font-medium text-[#101828]">
-                Page {safePage + 1} of {totalPages}
+                Layout sketch {safePage + 1} of {totalPages}
               </span>
               <button
                 type="button"
@@ -367,7 +410,7 @@ export function BookletsView({
             </div>
           </div>
 
-          {/* A4 Page Sheet */}
+          <p className="text-xs text-slate-600">Use Preview PDF to check exact page breaks and print layout.</p>
           <div className="flex justify-center overflow-x-auto py-2">
             <div
               className={`w-full max-w-[540px] aspect-[1/1.414] rounded-lg shadow-lg border border-[#E2E6EC] flex flex-col justify-between overflow-hidden transition-transform origin-top ${
@@ -388,7 +431,7 @@ export function BookletsView({
                     <p className="text-sm opacity-75 mt-2">{subtitle}</p>
                     <div className="mt-8 rounded-xl border border-current/15 p-4 text-xs grid gap-1.5">
                       <div className="opacity-70 uppercase font-semibold">Catalogue Overview</div>
-                      <div className="font-semibold text-sm">{chosenProducts.length} Verified Products · {brands.length} Brands</div>
+                      <div className="font-semibold text-sm">{chosenProducts.length} Products · {brands.length} Brands</div>
                       <div className="opacity-80">{showPrices ? "Selling Prices Included (INR)" : "Technical Catalogue (Price-Free)"}</div>
                     </div>
                   </div>
@@ -406,7 +449,7 @@ export function BookletsView({
                     {template === "visual_catalogue" ? (
                       <div className="grid grid-cols-2 gap-2.5">
                         {pageProducts.map((p) => {
-                          const price = p.price != null ? p.price * (1 - discPct / 100) : null;
+                          const price = dealerRate(p.price, discPct);
                           return (
                             <div key={p.id} className="border border-[#E2E6EC] rounded-lg p-2.5 bg-[#F7F8FA]">
                               <div className="text-[10px] font-semibold" style={{ color: brandColor }}>{p.brand || "Standard"}</div>
@@ -429,7 +472,7 @@ export function BookletsView({
                         </thead>
                         <tbody className="divide-y divide-[#E2E6EC]">
                           {pageProducts.map((p) => {
-                            const price = p.price != null ? p.price * (1 - discPct / 100) : null;
+                            const price = dealerRate(p.price, discPct);
                             return (
                               <tr key={p.id}>
                                 <td className="p-1.5 font-mono text-[#526071]">{p.sku}</td>
@@ -445,7 +488,7 @@ export function BookletsView({
                   </div>
                   <div className="text-[10px] text-[#526071] border-t border-[#E2E6EC] pt-2 flex justify-between">
                     <span>{bizDisplayName}</span>
-                    <span>Page {safePage + 1} of {totalPages}</span>
+                    <span>Layout sketch {safePage + 1} of {totalPages}</span>
                   </div>
                 </div>
               )}

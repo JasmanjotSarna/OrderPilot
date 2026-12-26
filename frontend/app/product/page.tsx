@@ -46,7 +46,7 @@ const STAGES = [
     num: "05",
     name: "Export",
     problem: "Re-typing approved orders into accounting software doubles manual effort.",
-    capability: "Generate standard Excel, TallyPrime-formatted Excel, Tally XML vouchers, and Order Confirmation PDFs.",
+    capability: "Generate standard Excel, TallyPrime-formatted Excel, Tally XML vouchers, and Order Confirmation PDFs. Tally desktop compatibility is unverified.",
     result: "Ready for your accounting workflow without re-keying line items.",
     sample: "Downloads: Order-OP-0042.xlsx · Confirmation-OP-0042.pdf",
   },

@@ -69,12 +69,13 @@ const CHAPTERS = [
   },
 ];
 
-export function ScrollStory() {
+export function ScrollStory({initialBoxes}: {initialBoxes?: number | null}) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [chapter, setChapter] = useState(0);
+  const [position, setChapter] = useState(0);
   const [progress, setProgress] = useState(0);
-  const [confirmedQty, setConfirmedQty] = useState<50 | 15>(50);
-  const [userConfirmed, setUserConfirmed] = useState(false);
+  const [confirmedQty, setConfirmedQty] = useState<50 | 15>(initialBoxes === 15 ? 15 : 50);
+  const [userConfirmed, setUserConfirmed] = useState(!!initialBoxes);
+  const [approved, setApproved] = useState(false);
   const [skipped, setSkipped] = useState(false);
 
   useEffect(() => {
@@ -109,6 +110,7 @@ export function ScrollStory() {
     };
   }, [skipped]);
 
+  const chapter = skipped ? 6 : Math.min(position, !userConfirmed ? 3 : !approved ? 4 : 6);
   const current = CHAPTERS[chapter];
   // Continuous 3D perspective tilt that flattens as the order becomes structured
   const tiltX = skipped ? 0 : Math.max(0, 7 - progress * 10);
@@ -120,7 +122,7 @@ export function ScrollStory() {
     const el = containerRef.current;
     if (!el) return;
     const top = el.offsetTop + (idx / 6.5) * Math.max(el.offsetHeight - window.innerHeight, 0);
-    window.scrollTo({ top, behavior: "smooth" });
+    window.scrollTo({ top, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }
 
   return (
@@ -152,6 +154,7 @@ export function ScrollStory() {
                 type="button"
                 onClick={() => {
                   setUserConfirmed(false);
+                  setApproved(false);
                   setConfirmedQty(50);
                   jumpTo(0);
                 }}
@@ -163,7 +166,6 @@ export function ScrollStory() {
                 type="button"
                 onClick={() => {
                   setSkipped(true);
-                  setUserConfirmed(true);
                   setChapter(6);
                 }}
                 className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900/70 text-slate-300 hover:text-white"
@@ -214,7 +216,7 @@ export function ScrollStory() {
                     <OrderPilotMark size={20} variant="brand" /> Living Order · Sample
                   </span>
                   <span className="tabular-nums">
-                    {chapter >= 4 ? "Approved" : chapter === 3 ? "Needs review" : "Incoming"}
+                    {approved ? "Approved" : chapter >= 3 ? "Needs review" : "Incoming"}
                   </span>
                 </div>
 
@@ -294,10 +296,11 @@ export function ScrollStory() {
                             type="button"
                             onClick={() => {
                               setConfirmedQty(qty);
+                              setApproved(false);
                               setUserConfirmed(true);
                             }}
                             className={`px-3 py-1.5 rounded-lg border font-semibold tabular-nums ${
-                              confirmedQty === qty
+                              userConfirmed && confirmedQty === qty
                                 ? "bg-[#315EFB] border-[#315EFB] text-white"
                                 : "bg-slate-900 border-slate-700 text-slate-300"
                             }`}
@@ -317,7 +320,7 @@ export function ScrollStory() {
                       <div className="flex items-center gap-3">
                         <OrderPilotMark size={34} variant="brand" animated />
                         <div>
-                          <div className="text-base font-semibold text-white">Order approved · OP-0042</div>
+                          <div className="text-base font-semibold text-white">{approved ? "Order approved" : "Ready for approval"} · OP-0042</div>
                           <div className="text-xs text-emerald-300">
                             Havells 1.5 Red Wire (10 coil) · Anchor Roma 6A Switch ({confirmedQty} box)
                           </div>
@@ -326,12 +329,12 @@ export function ScrollStory() {
                       <button
                         type="button"
                         onClick={() => {
-                          setUserConfirmed(true);
+                          setApproved(true);
                           jumpTo(5);
                         }}
                         className="px-4 py-2 rounded-lg bg-[#16815C] hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
                       >
-                        <Check size={14} /> {userConfirmed ? "Approved" : "Approve order"}
+                        <Check size={14} /> {approved ? "Approved" : "Approve order"}
                       </button>
                     </div>
                   </div>

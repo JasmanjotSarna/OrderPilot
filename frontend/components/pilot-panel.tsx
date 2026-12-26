@@ -9,6 +9,7 @@ export type PilotAction = {
   type: string;
   page?: number;
   filter?: string;
+  brand?: string;
   order_id?: number;
   walkthrough?: {
     id: string;

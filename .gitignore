@@ -26,3 +26,5 @@ frontend/out/
 load/private/
 backend/.test4/
 !evidence/*.png
+evidence/p11/
+!frontend/public/apple-touch-icon.png

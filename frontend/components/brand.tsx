@@ -30,17 +30,14 @@ export function OrderPilotMark({
       className={className}
       aria-hidden="true"
     >
-      <circle
-        cx="20"
-        cy="20"
-        r="17.5"
+      <path d="M4 9Q4 4 9 4H25L36 15V31Q36 36 31 36H9Q4 36 4 31Z"
         fill={fill}
         stroke={stroke}
         strokeWidth="2.2"
         className={animated ? "op-circle-draw" : ""}
       />
       <path
-        d="M12.5 21.5L17.8 26.5L28.5 14"
+        d="M10 21L16 27L32 11M22 11H32V21"
         stroke={check}
         strokeWidth="3.2"
         strokeLinecap="round"
@@ -112,9 +109,9 @@ export function PilotAvatar({
       aria-hidden="true"
     >
       <svg width={size} height={size} viewBox="0 0 40 40" fill="none">
-        <circle cx="20" cy="20" r="18" fill={ring} />
+        <path d="M4 9Q4 4 9 4H25L36 15V31Q36 36 31 36H9Q4 36 4 31Z" fill={ring} />
         <path
-          d="M12.5 21.5L17.8 26.5L28.5 14"
+          d="M10 21L16 27L32 11M22 11H32V21"
           stroke="#FFFFFF"
           strokeWidth="3"
           strokeLinecap="round"

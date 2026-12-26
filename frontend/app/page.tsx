@@ -47,7 +47,7 @@ const FEATURE_ROWS = [
     id: "capture",
     tag: "01 · Capture",
     heading: "Every format lands in one review desk",
-    body: "Paste WhatsApp Hindi/Hinglish chats, drop Excel/CSV sheets, upload digital PDFs, or attach photos. Handwritten slips flag uncertain lines rather than guessing.",
+    body: "Paste WhatsApp Hindi/Hinglish chats, drop Excel/CSV sheets, upload digital PDFs, or attach photos. Check each extracted line against the original.",
     detail: "Supports: WhatsApp text · Hindi/Hinglish · Excel (.xlsx) · CSV · Digital PDF · Order photos",
   },
   {
@@ -67,6 +67,7 @@ const FEATURE_ROWS = [
 ];
 
 export default function HomePage() {
+  const [boxes, setBoxes] = useState<number | null>(null);
   const [presetIdx, setPresetIdx] = useState(0);
   const [featureIdx, setFeatureIdx] = useState(0);
   const activePreset = SANDBOX_PRESETS[presetIdx];
@@ -89,13 +90,13 @@ export default function HomePage() {
             <p className="text-xs font-semibold uppercase tracking-widest text-[#B8CAFF]">
               Built for Indian wholesalers and distributors
             </p>
-            <h1 className="text-4xl sm:text-6xl font-bold tracking-tight text-white leading-[1.05]">
-              Messy orders.
+            <h1 className="dispatch-title">
+              From chat
               <br />
-              Beautifully organised.
+              to dispatch.
             </h1>
             <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl">
-              Turn customer messages into organised orders. Check products, confirm quantities and export approved orders to Excel.
+              Match customer messages to your catalogue. Check quantities beside the original, then approve and export to Excel.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <a
@@ -116,31 +117,21 @@ export default function HomePage() {
             </p>
           </div>
 
-          {/* Spatial Hero Visual Composition */}
-          <div className="lg:col-span-6 relative grid gap-3.5">
-            <div className="rounded-2xl bg-[#10131A] border border-slate-800 p-5 shadow-2xl grid gap-4">
-              <div className="flex items-center justify-between text-xs text-slate-400 border-b border-slate-800 pb-3">
-                <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
-                  <MessageSquare size={14} /> Incoming WhatsApp Order
-                </span>
-                <span>Sample</span>
+          <div className="dispatch-stack lg:col-span-6">
+            <div className="dispatch-message">
+              <div className="flex justify-between text-xs mb-3 font-semibold"><span>Gupta Electricals</span><span>Sample chat</span></div>
+              Bhaiya, Havells 1.5 red wire 10 coil, Anchor Roma 6A switch 15 box bhej dena.
+            </div>
+            <div className="dispatch-change">Switch 15 nahi, <strong>50</strong> kar dena.</div>
+            <div className="dispatch-paper">
+              <div className="flex justify-between items-center border-b border-slate-300 pb-3">
+                <strong>Order review</strong><span className="text-xs font-mono">JAIPUR / 0042</span>
               </div>
-              <div className="rounded-xl bg-[#1C2029] border border-slate-700/70 p-3.5 text-sm text-slate-200 leading-relaxed">
-                &ldquo;Bhaiya, Havells 1.5 red wire 10 coil, Anchor Roma 6A switch 50 box, aur 32A DP MCB 15 pcs bhej dena.&rdquo;
-              </div>
-              <div className="grid gap-2 text-xs">
-                <div className="flex items-center justify-between rounded-lg bg-slate-900/90 border border-slate-800 px-3.5 py-2.5">
-                  <span>Havells 1.5 sqmm Red Wire · <b className="tabular-nums">10 coil</b></span>
-                  <span className="text-emerald-400 font-medium">Matched</span>
-                </div>
-                <div className="flex items-center justify-between rounded-lg bg-slate-900/90 border border-slate-800 px-3.5 py-2.5">
-                  <span>Anchor Roma 6A Switch · <b className="tabular-nums">50 box</b></span>
-                  <span className="text-emerald-400 font-medium">Confirmed</span>
-                </div>
-                <div className="flex items-center justify-between rounded-lg bg-slate-900/90 border border-amber-500/40 px-3.5 py-2.5">
-                  <span>32A DP MCB · <b className="tabular-nums">15 pcs</b></span>
-                  <span className="text-amber-300 font-medium">Choose brand</span>
-                </div>
+              <div className="flex justify-between py-3"><span>Havells 1.5 red wire</span><b>10 coil</b></div>
+              <div className="flex justify-between border-t border-slate-200 py-3"><span>Anchor Roma 6A</span><b aria-live="polite">{boxes ? boxes + " box" : "15 or 50?"}</b></div>
+              <div className="flex flex-wrap gap-2 items-center mt-2 text-xs">
+                <span className="mr-auto">{boxes ? "Quantity confirmed" : "Check the correction"}</span>
+                {[15,50].map(n => <button key={n} type="button" aria-pressed={boxes === n} onClick={() => setBoxes(n)}>{n} box</button>)}
               </div>
             </div>
           </div>
@@ -148,7 +139,7 @@ export default function HomePage() {
       </section>
 
       {/* 7-Chapter Continuous Scroll Story */}
-      <ScrollStory />
+      <ScrollStory key={boxes} initialBoxes={boxes} />
 
       {/* Live Interactive Sandbox */}
       <section id="live-demo" className="bg-[#FCFBF8] text-[#10131A] py-20 px-4 sm:px-6 border-b border-slate-200">
@@ -297,7 +288,7 @@ export default function HomePage() {
               [ShieldCheck, "Mandatory human approval", "Nothing is finalized or exported without explicit confirmation."],
               [FileSpreadsheet, "Excel & formatted exports", "Export approved orders to Excel or TallyPrime-formatted files (live TallyPrime import verification is pending)."],
               [BookOpen, "Catalogue & Booklets", "Keep SKUs isolated per business and publish branded price lists."],
-              [Check, "Honest OCR limits", "Handwritten or blurry photos flag items for verification instead of guessing."],
+              [Check, "Honest OCR limits", "Recognition of handwriting and blurry photos is unreliable. Verify every line."],
             ].map(([Icon, title, desc]) => {
               const Comp = Icon as typeof Check;
               return (

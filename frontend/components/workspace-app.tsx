@@ -698,6 +698,8 @@ export default function Page() {
     brands: string[];
     more: boolean;
   }>();
+  const [pilotBrand, setPilotBrand] = useState("");
+  const [focusedLine, focusLine] = useState<number | null>(null);
   const [onlyMissing, filterMissing] = useState(false);
   const [productsLoading, setProductsLoading] = useState(false);
   const [productsError, setProductsError] = useState("");
@@ -908,12 +910,14 @@ export default function Page() {
     find("");
     link([]);
     options([]);
+    setPilotBrand("");
     setPage(n);
     search("");
     select("");
     setIssueFilter("");
   }
   function review(o: Order) {
+    focusLine(null);
     filterMissing(false);
     open(o);
     update(o.lines);
@@ -1016,6 +1020,18 @@ export default function Page() {
   ];
   const product = (id?: number | null) => selection.find((p) => p.id === id);
   const unmatched = (l: Line) => !product(l.product_id);
+  const unresolved = (l: Line) => unmatched(l) || !l.quantity || l.quantity <= 0 || !l.unit?.trim() || !l.source.trim();
+  const source = focusedLine == null ? "" : lines[focusedLine]?.source.trim();
+  const sourceStart = source && order ? order.raw.indexOf(source) : -1;
+  function moveIssue(direction: number) {
+    const issues = Array.from(document.querySelectorAll<HTMLElement>("[data-issue]"));
+    if (!issues.length) return;
+    const current = issues.findIndex(el => Number(el.dataset.item) === focusedLine);
+    const next = current < 0 ? (direction > 0 ? 0 : issues.length-1) : (current + direction + issues.length) % issues.length;
+    issues[next].scrollIntoView({block:"center"});
+    issues[next].querySelector("input")?.focus({preventScroll:true});
+    focusLine(Number(issues[next].dataset.item));
+  }
   const catalogue = products;
   const shown = history?.items ?? [];
   function tools(options: string[], placeholder: string) {
@@ -1076,6 +1092,8 @@ export default function Page() {
     }
     return (
       <div className="overflow-auto -mx-5">
+        {loadingFlag && <p role="status" className="px-5 py-2">Refreshing records...</p>}
+        {errorMsg && <div role="alert" className="px-5 py-2">{errorMsg} Showing previous results. <button className="link" onClick={onRetry}>Retry</button></div>}
         <table>
           <thead>
             <tr>
@@ -1183,6 +1201,7 @@ export default function Page() {
         onAction={(a: PilotAction) => {
           if (a.type === "navigate" && a.page !== undefined) {
             go(a.page);
+            setPilotBrand(a.brand || "");
             if (a.filter !== undefined) select(a.filter);
           } else if (a.type === "open_order" && a.order_id) {
             showOrder(a.order_id);
@@ -1389,7 +1408,7 @@ export default function Page() {
                   onClick={() => {
                     const next = walkthrough.index + 1;
                     setWalkthrough({ ...walkthrough, index: next });
-                    go(walkthrough.steps[next].page);
+                    if (walkthrough.steps[next].page !== page) go(walkthrough.steps[next].page);
                   }}
                 >
                   {walkthrough.title.toLowerCase().includes("import") &&
@@ -1401,12 +1420,12 @@ export default function Page() {
               ) : (
                 <Button
                   type="button"
-                  disabled={walkthrough.title.toLowerCase().includes("import") && importing}
+                  disabled={walkthrough.title.toLowerCase().includes("import")}
                   onClick={() => setWalkthrough(null)}
                 >
-                  {walkthrough.title.toLowerCase().includes("import") && importing
+                  {walkthrough.title.toLowerCase().includes("import")
                     ? "Confirm import to finish"
-                    : "Finish"}
+                    : "Close guide"}
                 </Button>
               )}
               <Button type="button" variant="outline" onClick={() => setWalkthrough(null)}>
@@ -1673,7 +1692,7 @@ export default function Page() {
                             {k} {v}
                           </span>
                         ))
-                      : "Loading orders…"}
+                      : null}
                     <Button
                       disabled={!offset}
                       onClick={() => skip(offset - 25)}
@@ -1721,7 +1740,7 @@ export default function Page() {
                     </td>
                   </tr>
                 )),
-                page === 3 ? ordersLoading : false,
+                page === 3 && (ordersLoading || (!history && !ordersError)),
                 page === 3 ? ordersError : "",
                 () => invalidate((x) => x + 1),
               )}
@@ -1904,7 +1923,7 @@ export default function Page() {
             <>
               {owner && (
                 <button
-                  className="link"
+                  className={walkthrough && !importing ? "link ring-2 ring-blue-500 p-2" : "link"}
                   onClick={() => toggleImport(!importing)}
                 >
                   {importing ? "Close import" : "Import catalogue"}
@@ -2082,7 +2101,7 @@ export default function Page() {
                       </td>
                     </tr>
                   )),
-                  productsLoading,
+                  productsLoading || (!results && !productsError),
                   productsError,
                   () => invalidate((x) => x + 1),
                 )}
@@ -2137,7 +2156,7 @@ export default function Page() {
                       className="link"
                       onClick={() => filterMissing(!onlyMissing)}
                     >
-                      {onlyMissing ? "Show all lines" : "Unmatched only"}
+                      {onlyMissing ? "Show all lines" : "Unresolved only"}
                     </button>
                   )}
                   <div className="flex gap-3">
@@ -2148,22 +2167,10 @@ export default function Page() {
                     >
                       {hideSource ? "Show source" : "Hide source"}
                     </button>
-                    {!frozen && (
-                      <button
-                        type="button"
-                        className="link"
-                        onClick={() => {
-                          const items = Array.from(document.querySelectorAll("[data-item]"));
-                          const idx = lines.findIndex((l) => unmatched(l) || !l.quantity || !l.unit);
-                          if (idx >= 0 && items[idx]) {
-                            items[idx].scrollIntoView({ behavior: "smooth", block: "center" });
-                            items[idx].querySelector("input")?.focus();
-                          }
-                        }}
-                      >
-                        <ChevronLeft size={14} /> Next issue
-                      </button>
-                    )}
+                    {!frozen && lines.some(unresolved) && <>
+                      <button type="button" className="link" onClick={() => moveIssue(-1)}>Previous issue</button>
+                      <button type="button" className="link" onClick={() => moveIssue(1)}>Next issue</button>
+                    </>}
                   </div>
                 </div>
               </section>
@@ -2186,7 +2193,7 @@ export default function Page() {
                   )}
                   <p className="my-3">{date(order.created)} · Rule-based</p>
                   <div className="whitespace-pre-wrap break-words leading-7">
-                    {order.raw}
+                    {sourceStart >= 0 && source ? <>{order.raw.slice(0,sourceStart)}<mark>{source}</mark>{order.raw.slice(sourceStart+source.length)}</> : order.raw}
                   </div>
                   <Files
                     direct={data.direct}
@@ -2203,11 +2210,11 @@ export default function Page() {
                 </section>
                 )}
                 <div className="grid gap-4 min-w-0">
-                  {onlyMissing && lines.every((l) => l.product_id) && (
+                  {onlyMissing && !lines.some(unresolved) && (
                     <p>All lines have a selection.</p>
                   )}
                   {lines.map((l, i) => {
-                    if (onlyMissing && l.product_id) return null;
+                    if (onlyMissing && !unresolved(l)) return null;
                     const p =
                       order.status !== "Pending"
                         ? l.product
@@ -2220,7 +2227,10 @@ export default function Page() {
                     return (
                       <section
                         key={i}
-                        data-item
+                        data-item={i}
+                        data-issue={unresolved(l) ? "yes" : undefined}
+                        onFocusCapture={() => focusLine(i)}
+                        style={focusedLine === i ? {outline:"2px solid #245BFF"} : undefined}
                         onKeyDown={(e) => {
                           if (
                             e.altKey &&
@@ -2589,6 +2599,8 @@ export default function Page() {
                             const unmatchedCnt = lines.filter(unmatched).length;
                             if (missingQtyCnt > 0) return `Confirm ${missingQtyCnt} quantit${missingQtyCnt === 1 ? "y" : "ies"} to approve`;
                             if (unmatchedCnt > 0) return `Match ${unmatchedCnt} product${unmatchedCnt === 1 ? "" : "s"} to continue`;
+                            if (lines.some(l => !l.unit?.trim())) return "Confirm missing units";
+                            if (lines.some(l => !l.source.trim())) return "Enter missing source text";
                             return "Approve order";
                           })()}
                         </Button>
@@ -2836,7 +2848,7 @@ export default function Page() {
             />
           )}
           {page === 10 && (
-            <BookletsView
+            <BookletsView key={pilotBrand} initialBrand={pilotBrand}
               api={api}
               headers={session}
               owner={owner}

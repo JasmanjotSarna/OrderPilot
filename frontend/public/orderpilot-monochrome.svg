@@ -1,5 +1,1 @@
-<svg width="180" height="40" viewBox="0 0 180 40" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <circle cx="20" cy="20" r="18" stroke="#101828" stroke-width="2.5"/>
-  <path d="M12.5 21.5L17.8 26.5L28.5 14" stroke="#101828" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="48" y="26.5" fill="#101828" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="20" font-weight="700" letter-spacing="-0.03em">OrderPilot</text>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="170" height="40" viewBox="0 0 170 40"><path fill="#101828" d="M4 9Q4 4 9 4H25L36 15V31Q36 36 31 36H9Q4 36 4 31Z"/><path fill="none" stroke="white" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" d="M10 21L16 27L32 11M22 11H32V21"/><text x="46" y="28" font-family="Inter,Arial,sans-serif" font-weight="700" font-size="23" letter-spacing="-1" fill="#101828">OrderPilot</text></svg>

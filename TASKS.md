@@ -58,3 +58,19 @@ Follow [DEPLOYMENT.md](DEPLOYMENT.md). No public deployment, billable resources 
 - [x] Phase P9 Quality, Document Design & State Fixes: Fixed same-page `go()` catalogue wipe and concurrent loading/empty-state flicker (`workspace-app.tsx`), added balanced 50-product PDF pagination (`4` pages instead of `5` with trailing 2-row page) and internal workspace name sanitization (`pdf_studio.py`), rebuilt 3-area Visual Booklet Studio with 6 templates, live A4 preview, explicit product selection, and explicit Download PDF (`booklets.tsx`), added blank quotation creation (`quotations.tsx`), contextual Ask Pilot chips (`pilot-panel.tsx`), and verified SQLite (`34 passed`), Ruff, Mypy (`27` files), Next.js build (`16` routes), 8-viewport Playwright (`OVERFLOWS: []`), and rendered PDF page inspection (`evidence/phase9_pdfs/`).
 - [ ] Next: Re-run 50k `load/scale.py` with `pg_trgm`, test TallyPrime Excel/XML in an isolated TallyPrime desktop test company, and begin Phase 9 controlled pilot under authorization.
 
+## P11 engineering handoff, 26 December 2026
+
+The working branch starts at local 8ec81cd, one commit ahead of remote main 2c1876c. Preserve the pre-existing evidence folders. P11 proofs are synthetic and ignored under evidence/p11.
+
+- Fixed local signup body validation and tested onboarding, import, order correction and approval, Excel, quotation draft, booklet download and Pilot with an isolated TestClient in Edge. Local signup uses local mode and does not provision hosted accounts.
+- Added a folded document mark and interactive quantity correction. The sample approval requires an explicit action. Added unresolved-line navigation and source highlighting for literal matches.
+- Fixed empty selections, cross-business references, draft counts and the 5,000-product PDF, 1,000-product Excel and 28-line confirmation limits. Booklet snapshots keep resolved rates and business and customer details. Removed the fallback from catalogue unit to customer enquiry unit.
+- Switched to ReportLab with embedded Vera, selectable rows, repeated headers and Indian digit grouping. UI layout sketch is approximate. Use Preview PDF for exact output. Preview creates a saved draft if necessary.
+- From backend, run python -m pytest -q api using disposable test databases, python p11_proofs.py for PDF completeness, and python p11_browser.py after a frontend production build. The browser runner intercepts local requests and requires Edge and Playwright video support.
+- Verified synthetic PDF SKU order at 1, 5, 20, 50, 100, 500, 501 and 3,000 rows. The 5,001-product test exercises API counting, snapshot creation and Excel. Keep Phase 3 and Phase 4 benchmarks separate.
+
+### Open work
+
+- Add Indic font coverage and shaping, product images, variable-height pagination stress cases, editable cover and typography settings, history editing and undo. Full Unicode and print fidelity remain unverified.
+- Freeze legacy order confirmation customer and business details. Approved line details come from the order, while contact data is read at export. Review all financial paths and concurrent draft changes.
+- Finish responsive module redesign and accessibility review, guided action detection beyond catalogue import and additional permission-aware Pilot prefills. Validate hosted auth, PostgreSQL RLS and load separately before rollout. No Tally desktop compatibility claim.

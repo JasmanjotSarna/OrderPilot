@@ -22,17 +22,14 @@ export function AnimatedLogo({
         aria-hidden="true"
         className={animate ? "op-logo-settle" : ""}
       >
-        <circle
-          cx="20"
-          cy="20"
-          r="17"
+        <path d="M4 9Q4 4 9 4H25L36 15V31Q36 36 31 36H9Q4 36 4 31Z"
           fill="#245BFF"
           stroke="#245BFF"
           strokeWidth="2"
           className={animate ? "op-circle-draw" : ""}
         />
         <path
-          d="M12.5 21.5L17.8 26.5L28.5 14"
+          d="M10 21L16 27L32 11M22 11H32V21"
           stroke="#FFFFFF"
           strokeWidth="3.2"
           strokeLinecap="round"

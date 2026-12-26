@@ -494,3 +494,22 @@ main.compact th {
     transition-duration: 0.001ms !important;
   }
 }
+
+h1.dispatch-title {font-size:clamp(3.15rem,6.5vw,5.8rem);line-height:.98;letter-spacing:-.068em;color:white;font-weight:720}
+.dispatch-stack {perspective:1000px;position:relative;isolation:isolate;padding:32px 0;display:grid;font-size:15px;line-height:1.55}
+.dispatch-message,.dispatch-change,.dispatch-paper {box-shadow:0 22px 45px #02071944;transition:transform .45s ease}
+.dispatch-message {background:#c7f8dd;color:#10362c;padding:20px 24px;border-radius:18px 18px 18px 3px;width:83%;transform:rotate(-4deg) translateZ(-20px)}
+.dispatch-change {background:#ffdb84;color:#45290a;padding:14px 20px;justify-self:end;transform:rotate(4deg);border-radius:15px 15px 3px;z-index:2;margin:-5px 0}
+.dispatch-paper {background:#fffdf8;color:#102036;padding:24px;border-radius:4px;width:92%;margin:12px auto 0;transform:rotateX(7deg) rotateZ(-2deg);font-variant-numeric:tabular-nums}
+.dispatch-paper button {border:1px solid #b6c4d8;padding:8px 12px;border-radius:6px;font-weight:650}
+.dispatch-paper button[aria-pressed=true] {background:#154ed5;color:white;border-color:#154ed5}
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+.dispatch-paper:is(:hover,:focus-within),.dispatch-message:hover,.dispatch-change:hover {transform:translateZ(40px);z-index:3}
+}
+@media(max-width:640px) {
+.dispatch-stack {padding:0;font-size:14px}
+.dispatch-paper {width:100%;padding:18px;transform:none}
+.dispatch-message {width:95%;transform:none}
+}
+
+.dispatch-change strong,.dispatch-paper strong {display:inline;font-size:inherit;line-height:inherit}

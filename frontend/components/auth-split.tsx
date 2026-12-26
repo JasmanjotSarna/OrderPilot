@@ -21,7 +21,7 @@ export function AuthSplitLayout({ children }: { children: React.ReactNode }) {
               Every customer order, verified before dispatch.
             </h2>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Convert WhatsApp Hinglish messages, scanned POs, and Excel sheets into structured sales orders, quotations, and Tally exports.
+              Convert WhatsApp Hinglish messages, scanned POs, and Excel sheets into structured sales orders, quotations, and Excel files.
             </p>
           </div>
         </div>
