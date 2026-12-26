@@ -145,7 +145,8 @@ def _document(biz, title, subtitle, template, headings, widths, rows, tail=None)
     capacity = {
         "wholesale": 20,
         "premium_editorial": 16,
-        "visual_catalogue": 12,
+        "visual_catalogue": 10,
+        "visual_grid": 10,
         "compact_price": 29,
         "ink_saving": 28,
         "wholesale_price": 27,
@@ -153,6 +154,44 @@ def _document(biz, title, subtitle, template, headings, widths, rows, tail=None)
     for i, block in enumerate(_paginate_balanced(rows, capacity)):
         if i:
             story.append(PageBreak())
+        if template in {"visual_catalogue", "visual_grid"} and block:
+            cards = []
+            for row in block:
+                sku, name, brand, unit, *rate = row
+                cards.append(
+                    [
+                        _text(brand or "Product", 9, True, accent),
+                        Spacer(1, 6),
+                        _text(name, 12, True),
+                        Spacer(1, 6),
+                        _text(sku, 8),
+                        _text(
+                            "   /   ".join([unit or "-", *rate]), 9, True, right=True
+                        ),
+                    ]
+                )
+            if len(cards) % 2:
+                cards.append([])
+            grid = Table(
+                [cards[n : n + 2] for n in range(0, len(cards), 2)],
+                colWidths=[256, 256],
+                splitInRow=1,
+            )
+            grid.setStyle(
+                TableStyle(
+                    [
+                        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#D9E1E9")),
+                        ("LINEABOVE", (0, 0), (-1, 0), 2, colors.HexColor(accent)),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        *[
+                            (side + "PADDING", (0, 0), (-1, -1), 14)
+                            for side in ("LEFT", "RIGHT", "TOP", "BOTTOM")
+                        ],
+                    ]
+                )
+            )
+            story.append(grid)
+            continue
         bg = (
             "#FFFFFF"
             if ink
@@ -217,10 +256,14 @@ def render_booklet_pdf(booklet, products, biz):
         ]
         for p in products
     ]
+    subtitle = f"{len(rows)} products   /   {booklet.get('subtitle') or 'Catalogue'}"
+    customer = booklet.get("customer_snapshot") or {}
+    if customer.get("name"):
+        subtitle += "   /   Prepared for " + customer["name"]
     return _document(
         biz,
         booklet["title"],
-        f"{len(rows)} products   /   {booklet.get('subtitle') or 'Catalogue'}",
+        subtitle,
         booklet.get("template"),
         ["SKU", "Product", "Brand", "Unit"] + (["Rate"] if prices else []),
         [83, 190, 86, 49, 105] if prices else [95, 250, 105, 63],

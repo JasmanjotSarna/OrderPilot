@@ -911,6 +911,12 @@ def register(app: FastAPI) -> None:
         )
         return {"id": b.id, "status": opts.get("status", "DRAFT"), **summary}
 
+    def _booklet_customer(db: m.DB, b: CatalogueBooklet) -> dict[str, Any]:
+        if b.customer_id is None:
+            return {}
+        customer = m.record(db, m.Customer, b.customer_id)
+        return {"name": customer.name, "address": customer.address, "phone": customer.phone}
+
     @app.post("/booklets/{key}/finalise")
     def finalise_booklet(key: int, db: m.DB):
         b = m.record(db, CatalogueBooklet, key)
@@ -928,6 +934,8 @@ def register(app: FastAPI) -> None:
         opts["snapshot"] = {
             "business_snapshot": _biz_snapshot(db),
             "products": _prods,
+            "customer_snapshot": _booklet_customer(db, b),
+            "discount_pct": summary["discount_pct"],
             "resolved_count": summary["included_count"],
             "finalised_at": m.now(),
         }
@@ -977,6 +985,7 @@ def register(app: FastAPI) -> None:
             snap = opts["snapshot"]
             prod_dicts = snap["products"]
             biz_snap = snap["business_snapshot"]
+            customer_snap = snap.get("customer_snapshot", {})
         else:
             mode = opts.get("selection_mode") or ("SELECTED_PRODUCTS" if b.product_ids else "ALL_PRODUCTS")
             prod_dicts, _ = _resolve_booklet_products(
@@ -987,8 +996,10 @@ def register(app: FastAPI) -> None:
                 b.price_list_id,
             )
             biz_snap = _biz_snapshot(db)
+            customer_snap = _booklet_customer(db, b)
         pdf_bytes = pdf_studio.render_booklet_pdf(
-            {"title": b.title, "subtitle": b.subtitle, "template": b.template, "show_prices": b.show_prices},
+            {"title": b.title, "subtitle": b.subtitle, "template": b.template, "show_prices": b.show_prices,
+             "customer_snapshot": customer_snap},
             prod_dicts,
             biz_snap,
         )

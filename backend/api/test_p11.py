@@ -92,3 +92,24 @@ def test_confirmation_full_text():
     pdf = build_confirmation_pdf("Demo Electrical", order, None)
     body = " ".join(page.extract_text() for page in PdfReader(BytesIO(pdf)).pages)
     assert "Wire 50" in body and "INR 51.51" in body and "NOT A TAX INVOICE" in body
+
+
+def test_visual_cards_preserve_last_product_and_customer():
+    from api.pdf_studio import render_booklet_pdf
+
+    pdf = render_booklet_pdf(
+        {
+            "title": "Dealer",
+            "template": "visual_catalogue",
+            "customer_snapshot": {"name": "Sample Trader"},
+        },
+        [
+            {"sku": f"TEST-{i}", "name": "Cable & switch", "price": 12.345}
+            for i in range(11)
+        ],
+        {"legal_name": "Sample Electricals"},
+    )
+    pages = PdfReader(BytesIO(pdf)).pages
+    assert "Sample Trader" in pages[0].extract_text()
+    assert "TEST-10" in pages[-1].extract_text()
+    assert "INR 12.35" in pages[-1].extract_text()
