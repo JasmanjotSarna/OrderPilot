@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Response
@@ -16,6 +17,7 @@ from sqlalchemy import (
     Numeric,
     String,
     UniqueConstraint,
+    func,
     select,
 )
 from sqlalchemy.exc import IntegrityError
@@ -197,12 +199,24 @@ class BookletPayload(m.Input):
     subtitle: str | None = Field(default=None, max_length=300)
     doc_type: str = Field(default="catalogue", max_length=60)
     template: Literal[
-        "editorial", "wholesale", "compact_price", "visual_grid", "promotional"
+        "editorial",
+        "wholesale",
+        "compact_price",
+        "visual_grid",
+        "promotional",
+        "executive_minimal",
+        "modern_corporate",
+        "visual_catalogue",
+        "wholesale_price",
+        "premium_editorial",
+        "ink_saving",
     ] = "wholesale"
     show_prices: bool = True
     customer_id: int | None = None
     price_list_id: int | None = None
-    product_ids: list[int] = Field(default_factory=list, max_length=500)
+    selection_mode: Literal["ALL_PRODUCTS", "SELECTED_PRODUCTS", "SELECTED_BRANDS"] | None = None
+    brands: list[str] = Field(default_factory=list, max_length=200)
+    product_ids: list[int] = Field(default_factory=list, max_length=5000)
     options: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -362,16 +376,21 @@ def register(app: FastAPI) -> None:
     @app.get("/price-lists/{key}/excel")
     def export_price_list_excel(key: int, db: m.DB):
         pl = m.record(db, PriceList, key)
-        prods = list(db.scalars(m.scoped(db, m.Product).order_by(m.Product.id).limit(1000)))
-        wb = Workbook()
-        ws = wb.active
+        prods = db.scalars(m.scoped(db, m.Product).order_by(m.Product.id).execution_options(yield_per=500))
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet()
         assert ws
         ws.title = pl.name[:31]
         ws.append(["SKU", "Product Name", "Brand", "Unit", "Base Price", "List Price"])
-        disc = float(pl.discount_pct)
+        disc = Decimal(str(pl.discount_pct or 0))
+        factor = Decimal(1) - (disc / Decimal(100))
         for p in prods:
             base = p.price
-            lp = round(base * (1 - disc / 100.0), 2) if base is not None else None
+            lp = (
+                float((Decimal(str(base)) * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                if base is not None
+                else None
+            )
             ws.append([p.sku, p.name, p.brand, p.unit, base, lp])
         out = io.BytesIO()
         wb.save(out)
@@ -495,7 +514,7 @@ def register(app: FastAPI) -> None:
                     "sku": p.sku if p else None,
                     "name": (p.name if p else ln["source"])[:200],
                     "brand": p.brand if p else None,
-                    "unit": ln.get("unit") or (p.unit if p else None),
+                    "unit": ln.get("unit"),
                     "quantity": ln.get("quantity"),
                     "unit_price": p.price if p else None,
                     "discount_pct": 0,
@@ -601,7 +620,8 @@ def register(app: FastAPI) -> None:
         if status == "Finalized":
             if not q.lines or not any(ln.get("kind") != "heading" for ln in q.lines):
                 raise HTTPException(422, "Add at least one item before finalizing")
-            q.business_snapshot = _biz_snapshot(db)
+            if q.status == "Draft":
+                q.business_snapshot = _biz_snapshot(db)
         q.status = status
         q.updated = m.now()
         q.history = [*q.history, {"at": m.now(), "actor": db.info["actor"], "event": f"Status -> {status}"}]
@@ -744,46 +764,40 @@ def register(app: FastAPI) -> None:
         )
 
     # --- Booklet Studio ---
-    @app.get("/booklets")
-    def list_booklets(db: m.DB):
-        rows = list(db.scalars(m.scoped(db, CatalogueBooklet).order_by(CatalogueBooklet.id.desc()).limit(50)))
-        return [
-            {
-                "id": b.id,
-                "title": b.title,
-                "subtitle": b.subtitle,
-                "doc_type": b.doc_type,
-                "template": b.template,
-                "show_prices": b.show_prices,
-                "product_count": len(b.product_ids),
-                "created": b.created,
-            }
-            for b in rows
-        ]
-
-    @app.post("/booklets")
-    def create_booklet(data: BookletPayload, db: m.DB):
-        b = CatalogueBooklet(business_id=db.info["bid"], **data.model_dump())
-        db.add(b)
-        db.flush()
-        m.audit(db, "booklet.create", b.id)
-        db.commit()
-        return {"id": b.id, "title": b.title}
-
-    @app.post("/booklets/{key}/pdf")
-    def booklet_pdf(key: int, db: m.DB):
-        b = m.record(db, CatalogueBooklet, key)
+    def _resolve_booklet_products(
+        db: m.DB,
+        selection_mode: str,
+        product_ids: list[int],
+        brands: list[str],
+        price_list_id: int | None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         stmt = m.scoped(db, m.Product)
-        if b.product_ids:
-            stmt = stmt.where(m.Product.id.in_(b.product_ids[:500]))
-        prods = list(db.scalars(stmt.order_by(m.Product.id).limit(500)))
-        disc = 0.0
-        if b.price_list_id:
-            pl = m.record(db, PriceList, b.price_list_id)
-            disc = float(pl.discount_pct)
-        prod_dicts = []
+        if selection_mode == "SELECTED_PRODUCTS":
+            if not product_ids:
+                raise HTTPException(422, "Choose products first")
+            stmt = stmt.where(m.Product.id.in_(product_ids))
+        elif selection_mode == "SELECTED_BRANDS":
+            if not brands:
+                raise HTTPException(422, "Choose brands first")
+            stmt = stmt.where(m.Product.brand.in_(brands))
+        elif selection_mode != "ALL_PRODUCTS" or product_ids or brands:
+            raise HTTPException(422, "Selection does not match the requested mode")
+        prods = db.scalars(stmt.order_by(m.Product.id).execution_options(yield_per=500))
+        disc = Decimal(0)
+        if price_list_id is not None:
+            pl = m.record(db, PriceList, price_list_id)
+            disc = Decimal(str(pl.discount_pct or 0))
+        factor = Decimal(1) - (disc / Decimal(100))
+        prod_dicts: list[dict[str, Any]] = []
+        missing_price = 0
         for p in prods:
-            lp = round(p.price * (1 - disc / 100.0), 2) if p.price is not None else None
+            if p.price is None:
+                missing_price += 1
+                lp = None
+            else:
+                lp = float(
+                    (Decimal(str(p.price)) * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                )
             prod_dicts.append(
                 {
                     "id": p.id,
@@ -795,15 +809,205 @@ def register(app: FastAPI) -> None:
                     "list_price": lp,
                 }
             )
+        eligible_count = len(prod_dicts)
+        if selection_mode == "SELECTED_PRODUCTS" and eligible_count != len(set(product_ids)):
+            raise HTTPException(404, "One or more selected products are unavailable")
+        if selection_mode == "SELECTED_BRANDS" and set(brands) != {p["brand"] for p in prod_dicts}:
+            raise HTTPException(404, "One or more selected brands are unavailable")
+        summary = {
+            "eligible_count": eligible_count,
+            "included_count": len(prod_dicts),
+            "excluded_count": max(0, eligible_count - len(prod_dicts)),
+            "missing_price_count": missing_price,
+            "truncated": eligible_count > len(prod_dicts),
+            "discount_pct": float(disc),
+        }
+        return prod_dicts, summary
+
+    @app.get("/booklets")
+    def list_booklets(db: m.DB):
+        rows = list(db.scalars(m.scoped(db, CatalogueBooklet).order_by(CatalogueBooklet.id.desc()).limit(50)))
+        total_catalog = int(
+            db.scalar(m.scoped(db, m.Product).with_only_columns(func.count(m.Product.id))) or 0
+        )
+        out = []
+        for b in rows:
+            opts = b.options or {}
+            mode = opts.get("selection_mode") or ("SELECTED_PRODUCTS" if b.product_ids else "ALL_PRODUCTS")
+            count = opts.get("resolved_count")
+            if opts.get("status") != "FINALISED":
+                if mode == "ALL_PRODUCTS":
+                    count = total_catalog
+                else:
+                    condition = (m.Product.brand.in_(opts.get("brands") or []) if mode == "SELECTED_BRANDS"
+                                 else m.Product.id.in_(b.product_ids or []))
+                    count = db.scalar(m.scoped(db, m.Product).where(condition).with_only_columns(func.count(m.Product.id)))
+            if count is None:
+                count = len(b.product_ids) if b.product_ids else total_catalog
+            out.append(
+                {
+                    "id": b.id,
+                    "title": b.title,
+                    "subtitle": b.subtitle,
+                    "doc_type": b.doc_type,
+                    "template": b.template,
+                    "show_prices": b.show_prices,
+                    "status": opts.get("status", "DRAFT"),
+                    "selection_mode": mode,
+                    "product_count": int(count),
+                    "created": b.created,
+                }
+            )
+        return out
+
+    @app.post("/booklets")
+    def create_booklet(data: BookletPayload, db: m.DB):
+        if data.customer_id is not None:
+            m.record(db, m.Customer, data.customer_id)
+        mode = data.selection_mode or ("SELECTED_PRODUCTS" if data.product_ids else "ALL_PRODUCTS")
+        _prods, summary = _resolve_booklet_products(
+            db, mode, data.product_ids, data.brands, data.price_list_id
+        )
+        opts = {
+            "settings": data.options,
+            "selection_mode": mode,
+            "brands": data.brands,
+            "status": "DRAFT",
+            "resolved_count": summary["included_count"],
+        }
+        payload = data.model_dump(exclude={"selection_mode", "brands", "options"})
+        b = CatalogueBooklet(business_id=db.info["bid"], **payload, options=opts)
+        db.add(b)
+        db.flush()
+        m.audit(db, "booklet.create", b.id)
+        db.commit()
+        return {
+            "id": b.id,
+            "title": b.title,
+            "status": "DRAFT",
+            "selection_mode": mode,
+            "product_count": summary["included_count"],
+            **summary,
+        }
+
+    @app.get("/booklets/{key}/summary")
+    def booklet_summary(key: int, db: m.DB):
+        b = m.record(db, CatalogueBooklet, key)
+        opts = b.options or {}
+        if opts.get("status") == "FINALISED" and opts.get("snapshot"):
+            snap = opts["snapshot"]
+            return {
+                "id": b.id,
+                "status": "FINALISED",
+                "eligible_count": snap.get("resolved_count", len(snap.get("products", []))),
+                "included_count": len(snap.get("products", [])),
+                "excluded_count": 0,
+                "missing_price_count": sum(1 for p in snap.get("products", []) if p.get("price") is None),
+                "truncated": False,
+            }
+        mode = opts.get("selection_mode") or ("SELECTED_PRODUCTS" if b.product_ids else "ALL_PRODUCTS")
+        _, summary = _resolve_booklet_products(
+            db, mode, list(b.product_ids or []), list(opts.get("brands") or []), b.price_list_id
+        )
+        return {"id": b.id, "status": opts.get("status", "DRAFT"), **summary}
+
+    def _booklet_customer(db: m.DB, b: CatalogueBooklet) -> dict[str, Any]:
+        if b.customer_id is None:
+            return {}
+        customer = m.record(db, m.Customer, b.customer_id)
+        return {"name": customer.name, "address": customer.address, "phone": customer.phone}
+
+    @app.post("/booklets/{key}/finalise")
+    def finalise_booklet(key: int, db: m.DB):
+        b = m.record(db, CatalogueBooklet, key)
+        opts = dict(b.options or {})
+        if opts.get("status") == "FINALISED":
+            return {"id": b.id, "status": "FINALISED"}
+        mode = opts.get("selection_mode") or ("SELECTED_PRODUCTS" if b.product_ids else "ALL_PRODUCTS")
+        _prods, summary = _resolve_booklet_products(
+            db, mode, list(b.product_ids or []), list(opts.get("brands") or []), b.price_list_id
+        )
+        if not _prods:
+            raise HTTPException(422, "Add products before finalising")
+        opts["status"] = "FINALISED"
+        opts["resolved_count"] = summary["included_count"]
+        opts["snapshot"] = {
+            "business_snapshot": _biz_snapshot(db),
+            "products": _prods,
+            "customer_snapshot": _booklet_customer(db, b),
+            "discount_pct": summary["discount_pct"],
+            "resolved_count": summary["included_count"],
+            "finalised_at": m.now(),
+        }
+        b.options = opts
+        m.audit(db, "booklet.finalise", b.id)
+        db.commit()
+        return {"id": b.id, "status": "FINALISED", "product_count": summary["included_count"]}
+
+    @app.post("/booklets/{key}/revise")
+    def revise_booklet(key: int, db: m.DB):
+        orig = m.record(db, CatalogueBooklet, key)
+        orig_opts = orig.options or {}
+        rev_no = int(orig_opts.get("revision_no", 0)) + 1
+        new_opts = {
+            "selection_mode": orig_opts.get("selection_mode") or ("SELECTED_PRODUCTS" if orig.product_ids else "ALL_PRODUCTS"),
+            "brands": list(orig_opts.get("brands") or []),
+            "status": "DRAFT",
+            "revision_no": rev_no,
+            "parent_booklet_id": orig.id,
+        }
+        copy_b = CatalogueBooklet(
+            business_id=db.info["bid"],
+            title=f"{orig.title} (Rev {rev_no})",
+            subtitle=orig.subtitle,
+            doc_type=orig.doc_type,
+            template=orig.template,
+            show_prices=orig.show_prices,
+            customer_id=orig.customer_id,
+            price_list_id=orig.price_list_id,
+            product_ids=list(orig.product_ids or []),
+            options=new_opts,
+        )
+        db.add(copy_b)
+        db.flush()
+        m.audit(db, "booklet.revise", f"{orig.id}->{copy_b.id}")
+        db.commit()
+        return {"id": copy_b.id, "title": copy_b.title, "status": "DRAFT"}
+
+    @app.post("/booklets/{key}/pdf")
+    def booklet_pdf(
+        key: int,
+        db: m.DB,
+    ):
+        b = m.record(db, CatalogueBooklet, key)
+        opts = b.options or {}
+        if opts.get("status") == "FINALISED" and opts.get("snapshot"):
+            snap = opts["snapshot"]
+            prod_dicts = snap["products"]
+            biz_snap = snap["business_snapshot"]
+            customer_snap = snap.get("customer_snapshot", {})
+        else:
+            mode = opts.get("selection_mode") or ("SELECTED_PRODUCTS" if b.product_ids else "ALL_PRODUCTS")
+            prod_dicts, _ = _resolve_booklet_products(
+                db,
+                mode,
+                list(b.product_ids or []),
+                list(opts.get("brands") or []),
+                b.price_list_id,
+            )
+            biz_snap = _biz_snapshot(db)
+            customer_snap = _booklet_customer(db, b)
         pdf_bytes = pdf_studio.render_booklet_pdf(
-            {"title": b.title, "subtitle": b.subtitle, "template": b.template, "show_prices": b.show_prices},
+            {"title": b.title, "subtitle": b.subtitle, "template": b.template, "show_prices": b.show_prices,
+             "customer_snapshot": customer_snap},
             prod_dicts,
-            _biz_snapshot(db),
+            biz_snap,
         )
         m.audit(db, "booklet.pdf", b.id)
         db.commit()
+        safe_biz = "".join(c if c.isascii() and c.isalnum() else "_" for c in pdf_studio._safe_biz_name(biz_snap))[:60]
         return Response(
             pdf_bytes,
             media_type="application/pdf",
-            headers={"Content-Disposition": f"attachment; filename=Booklet-{b.id}-{b.template}.pdf"},
+            headers={"Content-Disposition": f"attachment; filename={safe_biz}_Booklet_{b.id}_{b.template}.pdf"},
         )

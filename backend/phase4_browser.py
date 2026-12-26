@@ -59,7 +59,7 @@ with TestClient(main.app) as client, sync_playwright() as pw:
         page.screenshot(path=str(evidence / (name + ".png")))
         assert page.evaluate("document.body.scrollWidth<=innerWidth")
 
-    click("Product catalogue")
+    click("Products")
     click("Import catalogue")
     with page.expect_download() as template:
         click("Download template")

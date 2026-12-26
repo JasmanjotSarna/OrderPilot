@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import io
 from collections import Counter
+from decimal import Decimal
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Response
-from PIL import Image, ImageDraw, ImageFont
 from pydantic import Field
 from rapidfuzz.fuzz import token_sort_ratio
 from sqlalchemy import func
 
+from api import finance, pdf_studio
 from api import main as m
 
 
@@ -46,106 +46,46 @@ def _line_amount(line: dict) -> float | None:
     l_unit = (line.get("unit") or "").strip().lower()
     if p_unit and l_unit and p_unit != l_unit:
         return None
-    return round(float(qty) * float(p["price"]), 2)
+    return float(finance.d2(Decimal(str(qty)) * Decimal(str(p["price"]))))
 
 
 def _order_value(order: m.Order) -> tuple[float, bool]:
-    total = 0.0
+    total = Decimal(0)
     complete = True
     for line in order.lines:
         amt = _line_amount(line)
         if amt is None:
             complete = False
         else:
-            total += amt
-    return round(total, 2), complete
+            total += finance.d2(amt)
+    return float(total), complete
 
 
 def build_confirmation_pdf(
     business_name: str, order: m.Order, customer: m.Customer | None
 ) -> bytes:
-    """Render an A4 Order Confirmation PDF (clearly marked NOT a Tax Invoice)."""
-    w, h = 1240, 1754  # A4 at 150 DPI
-    img = Image.new("RGB", (w, h), "#FFFFFF")
-    draw = ImageDraw.Draw(img)
-    font_sm = ImageFont.load_default(size=18)
-    font_lg = ImageFont.load_default(size=32)
-    font_md = ImageFont.load_default(size=24)
-
-    # Header band
-    draw.rectangle([0, 0, w, 140], fill="#0F172A")
-    draw.text((60, 36), business_name[:50], fill="#FFFFFF", font=font_lg)
-    draw.text(
-        (60, 86),
-        "ORDER CONFIRMATION (NOT A TAX INVOICE)",
-        fill="#93C5FD",
-        font=font_md,
-    )
-    ref_code = ("DEMO-" if order.demo else "") + f"OP-{order.id:04}"
-    draw.text((w - 340, 42), f"Ref: {ref_code}", fill="#FFFFFF", font=font_md)
-    draw.text((w - 340, 84), f"Status: {order.status}", fill="#E2E8F0", font=font_sm)
-
-    # Customer & Order meta
-    y = 180
-    draw.text((60, y), f"Customer: {customer.name if customer else 'Walk-in / Unspecified'}", fill="#111827", font=font_md)
-    draw.text((w - 340, y), f"Date: {order.created[:10]}", fill="#64748B", font=font_sm)
-    y += 38
-    if customer and (customer.phone or customer.address):
-        meta = " · ".join(x for x in (customer.contact_person, customer.phone, customer.address) if x)
-        draw.text((60, y), meta[:95], fill="#64748B", font=font_sm)
-        y += 34
-
-    # Table header
-    y += 20
-    draw.rectangle([60, y, w - 60, y + 48], fill="#F1F5F9", outline="#CBD5E1")
-    draw.text((76, y + 12), "#", fill="#334155", font=font_sm)
-    draw.text((130, y + 12), "Product / Description", fill="#334155", font=font_sm)
-    draw.text((700, y + 12), "Qty", fill="#334155", font=font_sm)
-    draw.text((810, y + 12), "Unit", fill="#334155", font=font_sm)
-    draw.text((930, y + 12), "Rate (INR)", fill="#334155", font=font_sm)
-    draw.text((1080, y + 12), "Amount", fill="#334155", font=font_sm)
-    y += 56
-
-    total_amt = 0.0
-    priced_complete = True
-    for idx, line in enumerate(order.lines[:28], start=1):
-        p = line.get("product") or {}
-        name = str(p.get("name") or line.get("source") or "Item")[:48]
-        qty = line.get("quantity")
-        unit = str(line.get("unit") or "-")[:10]
-        rate = p.get("price")
-        amt = _line_amount(line)
-        if amt is None:
-            priced_complete = False
-        else:
-            total_amt += amt
-        draw.text((76, y + 6), str(idx), fill="#64748B", font=font_sm)
-        draw.text((130, y + 6), name, fill="#111827", font=font_sm)
-        draw.text((700, y + 6), str(qty if qty is not None else "-"), fill="#111827", font=font_sm)
-        draw.text((810, y + 6), unit, fill="#111827", font=font_sm)
-        draw.text((930, y + 6), f"{rate:.2f}" if rate is not None else "-", fill="#64748B", font=font_sm)
-        draw.text((1080, y + 6), f"{amt:.2f}" if amt is not None else "-", fill="#111827", font=font_sm)
-        y += 42
-        draw.line([60, y, w - 60, y], fill="#E2E8F0")
-
-    y += 30
-    total_label = (
-        f"Verified Total: INR {total_amt:,.2f}"
-        if priced_complete
-        else f"Partial Verified Total: INR {total_amt:,.2f} (Some items quantity-only)"
-    )
-    draw.text((60, y), total_label, fill="#0F172A", font=font_md)
-    y += 44
-    draw.text(
-        (60, y),
-        "Note: This is an order confirmation summary, not a GST tax invoice.",
-        fill="#64748B",
-        font=font_sm,
+    ref = ("DEMO-" if order.demo else "") + f"OP-{order.id:04}"
+    rows = []
+    for i, line in enumerate(order.lines, 1):
+        product = line.get("product") or {}
+        rows.append([i, product.get("name") or line.get("source"), line.get("quantity"),
+                     line.get("unit"), pdf_studio._inr(product.get("price")),
+                     pdf_studio._inr(_line_amount(line))])
+    total, complete = _order_value(order)
+    contact = " / ".join(v for v in (customer.name, customer.phone, customer.address) if v) if customer else "Customer unspecified"
+    return pdf_studio._document(
+        {"name": business_name}, f"Order confirmation {ref}",
+        f"NOT A TAX INVOICE   /   {order.status}   /   {order.created[:10]}   /   {contact}",
+        "modern", ["#", "Product", "Qty", "Unit", "Rate", "Amount"],
+        [32, 180, 54, 47, 100, 100], rows,
+        [pdf_studio._text("Total  " + pdf_studio._inr(total) if complete else "Value incomplete", 11, True, right=True)]
     )
 
-    out = io.BytesIO()
-    img.save(out, format="PDF", resolution=150.0)
-    return out.getvalue()
+
+class RegisterInput(m.Input):
+    full_name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=160)
+    password: str = Field(min_length=8, max_length=128)
 
 
 def register(app: FastAPI) -> None:
@@ -548,4 +488,45 @@ def register(app: FastAPI) -> None:
             "token": token,
             "mode": "supabase",
             "workspaces": [{"id": bid, "name": name, "role": role} for bid, name, role in rows],
+        }
+
+    @app.post("/auth/register")
+    def register_account(data: RegisterInput):
+        if m.auth == "local":
+            return {
+                "mode": "local",
+                "token": "local",
+                "business_id": 1,
+                "email_verification_required": False,
+                "message": "Local mode active — continue to workspace setup.",
+            }
+        import httpx
+
+        try:
+            r = httpx.post(
+                m.supabase + "/auth/v1/signup",
+                headers={"apikey": m.os.environ["SUPABASE_PUBLISHABLE_KEY"]},
+                json={
+                    "email": data.email,
+                    "password": data.password,
+                    "data": {"full_name": data.full_name},
+                },
+                timeout=10,
+            )
+            r.raise_for_status()
+            body = r.json()
+        except httpx.HTTPError as exc:
+            raise HTTPException(400, f"Could not create account: {exc}") from None
+
+        token = body.get("access_token")
+        return {
+            "mode": "supabase",
+            "token": token,
+            "business_id": None,
+            "email_verification_required": not bool(token),
+            "message": (
+                "Check your email to verify your account before signing in."
+                if not token
+                else "Account created."
+            ),
         }

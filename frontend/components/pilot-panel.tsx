@@ -9,6 +9,7 @@ export type PilotAction = {
   type: string;
   page?: number;
   filter?: string;
+  brand?: string;
   order_id?: number;
   walkthrough?: {
     id: string;
@@ -78,10 +79,13 @@ export function PilotPanel({
   }
 
   const chips = [
-    ...(orderId ? ["Check this order"] : []),
-    "Show pending orders",
-    "Products without prices",
-    "How do I import my catalogue?",
+    ...(orderId ? ["Check this order", "Why can't I approve this order?"] : []),
+    ...(page === 2 ? ["Products without prices", "How do I import my catalogue?"] : []),
+    ...(page === 9 ? ["How do I create a quotation?", "Show pending orders"] : []),
+    ...(page === 10 ? ["Open Booklet Studio", "Products without prices"] : []),
+    ...(page !== 2 && page !== 9 && page !== 10 && !orderId
+      ? ["Show pending orders", "Products without prices", "How do I import my catalogue?"]
+      : []),
   ];
 
   return (

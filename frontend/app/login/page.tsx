@@ -82,8 +82,8 @@ export default function LoginPage() {
         ) : (
           <>
             <div>
-              <h1 className="text-2xl font-bold text-slate-950">Welcome back.</h1>
-              <p className="text-sm text-slate-600 mt-1">Pick up where you left off.</p>
+              <h1 className="text-2xl font-bold text-[#101828]">Welcome back.</h1>
+              <p className="text-sm text-[#526071] mt-1">Let&apos;s get your orders moving.</p>
             </div>
             {err && <div role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{err}</div>}
             {forgotMsg && <div className="text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">{forgotMsg}</div>}

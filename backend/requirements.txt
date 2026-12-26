@@ -52,3 +52,4 @@ pypdf==7.4.2
 defusedxml==0.7.1
 rapidocr-onnxruntime
 pypdfium2
+reportlab==5.2.0

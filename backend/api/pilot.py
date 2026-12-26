@@ -163,7 +163,7 @@ def _answer_pilot(db: m.DB, req: PilotQuery) -> dict[str, Any]:
         }
 
     # 2. Guided walkthrough requests
-    if any(w in q for w in ("how", "kaise", "guide", "walkthrough", "import", "tutorial", "seekh")):
+    if any(w in q.split() for w in ("how", "kaise", "guide", "walkthrough", "import", "tutorial", "seekh")):
         wt = _walkthrough_for(q) or _walkthrough_for("order")
         assert wt is not None
         actions.append({"label": "Start walkthrough", "type": "walkthrough", "walkthrough": wt})
@@ -177,7 +177,7 @@ def _answer_pilot(db: m.DB, req: PilotQuery) -> dict[str, Any]:
         }
 
     # 3. Missing prices / units / catalogue health
-    if any(w in q for w in ("price", "rate", "unit", "catalogue", "catalog", "health", "bina")):
+    if not any(term in q for term in ("price list", "pricelist", "booklet", "brochure")) and any(w in q for w in ("price", "rate", "unit", "catalogue", "catalog", "health", "bina")):
         missing_price = int(
             db.scalar(
                 m.scoped(db, m.Product)
@@ -214,10 +214,45 @@ def _answer_pilot(db: m.DB, req: PilotQuery) -> dict[str, Any]:
             "mode": "deterministic",
         }
 
-    # 4b. Quotations & Booklet Studio shortcuts
-    if any(w in q for w in ("quotation", "quote", "booklet", "brochure", "margin", "profit")):
+    # 4b. Price list & Booklet Studio actionable builder
+    if any(w in q for w in ("price list", "pricelist", "booklet", "brochure", "without price", "bina price")):
+        total_prods = int(
+            db.scalar(m.scoped(db, m.Product).with_only_columns(func.count(m.Product.id))) or 0
+        )
+        brand_rows = [
+            b for b in db.scalars(m.scoped(db, m.Product).with_only_columns(m.Product.brand).distinct()) if b
+        ]
+        matched_brand = next((b for b in sorted(brand_rows, key=len, reverse=True) if f" {b.casefold()} " in f" {q} "), None)
+        if matched_brand:
+            brand_cnt = int(
+                db.scalar(
+                    m.scoped(db, m.Product)
+                    .with_only_columns(func.count(m.Product.id))
+                    .where(m.Product.brand == matched_brand)
+                )
+                or 0
+            )
+            facts.update(brand=matched_brand, product_count=brand_cnt)
+            actions.append({"label": f"Open Booklets ({matched_brand})", "type": "navigate", "page": 10, "brand": matched_brand})
+            return {
+                "answer": f"I found {brand_cnt} {matched_brand} products in your catalogue. Open Booklets to generate a price list or price-free catalogue.",
+                "facts": facts,
+                "actions": actions,
+                "mode": "deterministic",
+            }
+        facts.update(product_count=total_prods)
+        actions.append({"label": "Open Booklets", "type": "navigate", "page": 10})
+        return {
+            "answer": f"Your catalogue has {total_prods} products. Open Booklets to include all products, filter by brand, or export a price-free catalogue.",
+            "facts": facts,
+            "actions": actions,
+            "mode": "deterministic",
+        }
+
+    # 4c. Quotations & margin shortcuts
+    if any(w in q for w in ("quotation", "quote", "margin", "profit")):
         actions.append({"label": "Open Quotations", "type": "navigate", "page": 9})
-        actions.append({"label": "Open Booklet Studio", "type": "navigate", "page": 10})
+        actions.append({"label": "Open Booklets", "type": "navigate", "page": 10})
         return {
             "answer": "You can create quotations from enquiries, check private margins (owner-only), convert accepted quotes to orders, or generate branded PDF booklets.",
             "facts": facts,

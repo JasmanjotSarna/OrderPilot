@@ -21,7 +21,7 @@ export function AuthSplitLayout({ children }: { children: React.ReactNode }) {
               Every customer order, verified before dispatch.
             </h2>
             <p className="text-sm text-slate-400 leading-relaxed">
-              Convert WhatsApp Hinglish messages, scanned POs, and Excel sheets into structured sales orders, quotations, and Tally exports.
+              Convert WhatsApp Hinglish messages, scanned POs, and Excel sheets into structured sales orders, quotations, and Excel files.
             </p>
           </div>
         </div>
@@ -63,8 +63,8 @@ export function AuthSplitLayout({ children }: { children: React.ReactNode }) {
       </div>
 
       {/* Right Form Column */}
-      <div className="lg:col-span-7 flex flex-col justify-center items-center px-4 py-10 sm:px-8">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm grid gap-5">
+      <div className="lg:col-span-7 bg-white flex flex-col justify-center items-center px-6 py-10 sm:px-12">
+        <div className="w-full max-w-md grid gap-6">
           <div className="lg:hidden">
             <Link href="/" className="inline-flex items-center">
               <OrderPilotLogo />
