@@ -376,9 +376,9 @@ def register(app: FastAPI) -> None:
     @app.get("/price-lists/{key}/excel")
     def export_price_list_excel(key: int, db: m.DB):
         pl = m.record(db, PriceList, key)
-        prods = list(db.scalars(m.scoped(db, m.Product).order_by(m.Product.id).limit(1000)))
-        wb = Workbook()
-        ws = wb.active
+        prods = db.scalars(m.scoped(db, m.Product).order_by(m.Product.id).execution_options(yield_per=500))
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet()
         assert ws
         ws.title = pl.name[:31]
         ws.append(["SKU", "Product Name", "Brand", "Unit", "Base Price", "List Price"])
@@ -514,7 +514,7 @@ def register(app: FastAPI) -> None:
                     "sku": p.sku if p else None,
                     "name": (p.name if p else ln["source"])[:200],
                     "brand": p.brand if p else None,
-                    "unit": ln.get("unit") or (p.unit if p else None),
+                    "unit": ln.get("unit"),
                     "quantity": ln.get("quantity"),
                     "unit_price": p.price if p else None,
                     "discount_pct": 0,
@@ -620,7 +620,8 @@ def register(app: FastAPI) -> None:
         if status == "Finalized":
             if not q.lines or not any(ln.get("kind") != "heading" for ln in q.lines):
                 raise HTTPException(422, "Add at least one item before finalizing")
-            q.business_snapshot = _biz_snapshot(db)
+            if q.status == "Draft":
+                q.business_snapshot = _biz_snapshot(db)
         q.status = status
         q.updated = m.now()
         q.history = [*q.history, {"at": m.now(), "actor": db.info["actor"], "event": f"Status -> {status}"}]
@@ -769,21 +770,21 @@ def register(app: FastAPI) -> None:
         product_ids: list[int],
         brands: list[str],
         price_list_id: int | None,
-        batch_offset: int = 0,
-        batch_limit: int = 5000,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         stmt = m.scoped(db, m.Product)
-        if selection_mode == "SELECTED_PRODUCTS" and product_ids:
+        if selection_mode == "SELECTED_PRODUCTS":
+            if not product_ids:
+                raise HTTPException(422, "Choose products first")
             stmt = stmt.where(m.Product.id.in_(product_ids))
-        elif selection_mode == "SELECTED_BRANDS" and brands:
+        elif selection_mode == "SELECTED_BRANDS":
+            if not brands:
+                raise HTTPException(422, "Choose brands first")
             stmt = stmt.where(m.Product.brand.in_(brands))
-        elif product_ids:
-            stmt = stmt.where(m.Product.id.in_(product_ids))
-        all_rows = list(db.scalars(stmt.order_by(m.Product.id)))
-        eligible_count = len(all_rows)
-        prods = all_rows[batch_offset : batch_offset + batch_limit]
+        elif selection_mode != "ALL_PRODUCTS" or product_ids or brands:
+            raise HTTPException(422, "Selection does not match the requested mode")
+        prods = db.scalars(stmt.order_by(m.Product.id).execution_options(yield_per=500))
         disc = Decimal(0)
-        if price_list_id:
+        if price_list_id is not None:
             pl = m.record(db, PriceList, price_list_id)
             disc = Decimal(str(pl.discount_pct or 0))
         factor = Decimal(1) - (disc / Decimal(100))
@@ -808,6 +809,11 @@ def register(app: FastAPI) -> None:
                     "list_price": lp,
                 }
             )
+        eligible_count = len(prod_dicts)
+        if selection_mode == "SELECTED_PRODUCTS" and eligible_count != len(set(product_ids)):
+            raise HTTPException(404, "One or more selected products are unavailable")
+        if selection_mode == "SELECTED_BRANDS" and set(brands) != {p["brand"] for p in prod_dicts}:
+            raise HTTPException(404, "One or more selected brands are unavailable")
         summary = {
             "eligible_count": eligible_count,
             "included_count": len(prod_dicts),
@@ -829,6 +835,13 @@ def register(app: FastAPI) -> None:
             opts = b.options or {}
             mode = opts.get("selection_mode") or ("SELECTED_PRODUCTS" if b.product_ids else "ALL_PRODUCTS")
             count = opts.get("resolved_count")
+            if opts.get("status") != "FINALISED":
+                if mode == "ALL_PRODUCTS":
+                    count = total_catalog
+                else:
+                    condition = (m.Product.brand.in_(opts.get("brands") or []) if mode == "SELECTED_BRANDS"
+                                 else m.Product.id.in_(b.product_ids or []))
+                    count = db.scalar(m.scoped(db, m.Product).where(condition).with_only_columns(func.count(m.Product.id)))
             if count is None:
                 count = len(b.product_ids) if b.product_ids else total_catalog
             out.append(
@@ -849,12 +862,14 @@ def register(app: FastAPI) -> None:
 
     @app.post("/booklets")
     def create_booklet(data: BookletPayload, db: m.DB):
+        if data.customer_id is not None:
+            m.record(db, m.Customer, data.customer_id)
         mode = data.selection_mode or ("SELECTED_PRODUCTS" if data.product_ids else "ALL_PRODUCTS")
         _prods, summary = _resolve_booklet_products(
             db, mode, data.product_ids, data.brands, data.price_list_id
         )
         opts = {
-            **data.options,
+            "settings": data.options,
             "selection_mode": mode,
             "brands": data.brands,
             "status": "DRAFT",
@@ -906,6 +921,8 @@ def register(app: FastAPI) -> None:
         _prods, summary = _resolve_booklet_products(
             db, mode, list(b.product_ids or []), list(opts.get("brands") or []), b.price_list_id
         )
+        if not _prods:
+            raise HTTPException(422, "Add products before finalising")
         opts["status"] = "FINALISED"
         opts["resolved_count"] = summary["included_count"]
         opts["snapshot"] = {
@@ -925,7 +942,7 @@ def register(app: FastAPI) -> None:
         orig_opts = orig.options or {}
         rev_no = int(orig_opts.get("revision_no", 0)) + 1
         new_opts = {
-            "selection_mode": orig_opts.get("selection_mode", "ALL_PRODUCTS"),
+            "selection_mode": orig_opts.get("selection_mode") or ("SELECTED_PRODUCTS" if orig.product_ids else "ALL_PRODUCTS"),
             "brands": list(orig_opts.get("brands") or []),
             "status": "DRAFT",
             "revision_no": rev_no,
@@ -953,8 +970,6 @@ def register(app: FastAPI) -> None:
     def booklet_pdf(
         key: int,
         db: m.DB,
-        batch_offset: int = 0,
-        batch_limit: int = 5000,
     ):
         b = m.record(db, CatalogueBooklet, key)
         opts = b.options or {}
@@ -970,8 +985,6 @@ def register(app: FastAPI) -> None:
                 list(b.product_ids or []),
                 list(opts.get("brands") or []),
                 b.price_list_id,
-                batch_offset=batch_offset,
-                batch_limit=batch_limit,
             )
             biz_snap = _biz_snapshot(db)
         pdf_bytes = pdf_studio.render_booklet_pdf(
@@ -981,7 +994,7 @@ def register(app: FastAPI) -> None:
         )
         m.audit(db, "booklet.pdf", b.id)
         db.commit()
-        safe_biz = pdf_studio._safe_biz_name(biz_snap).replace(" ", "_")
+        safe_biz = "".join(c if c.isascii() and c.isalnum() else "_" for c in pdf_studio._safe_biz_name(biz_snap))[:60]
         return Response(
             pdf_bytes,
             media_type="application/pdf",
